@@ -1001,6 +1001,11 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
              (g_bar_in - i0) / frames, (g_bar_kept - k0) / frames, (g_bar_late - l0) / frames);
     i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late;
 }
+void vka_rp_bar_counts(uint64_t *in_pass, uint64_t *kept, uint64_t *late) {
+    if (in_pass) *in_pass = g_bar_in;
+    if (kept) *kept = g_bar_kept;
+    if (late) *late = g_bar_late;
+}
 int vka_rp_is_open(void) { return R.on; }
 int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt, has_rt, &R.rt, R.has_rt); }
 // The open pass has a depth or stencil attachment; *w, *h: its render area (vka_exec.c chunk_check: a pass ended to split a submission is begun again with LOAD)

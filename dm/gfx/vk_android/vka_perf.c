@@ -209,6 +209,152 @@ void vka_perf_frame(double period_s) {
 #include "vka_pace.h"
 void vka_worker_waits(uint64_t *room_ns, uint64_t *sub_ns); uint64_t vka_worker_sub_cpu(void); void mtl_stats(uint64_t *passes, uint64_t *draws);
 const char *vka_floor_state(int *pct, int *res); void vka_present_rates(int *fps, double *hz);
+extern uint64_t vka_n_rp;
+extern _Atomic int64_t vka_period_min_ns;
+void vka_rp_bar_counts(uint64_t *in_pass, uint64_t *kept, uint64_t *late);
+
+// Rolling 10 s (1 s bucket) tuning telemetry snapshot for the optional Tuning HUD overlay.
+// Updated at most once per second only while vka_pace_snapshot() was polled in the last 5 s;
+// when off (default), pace_tick pays a single relaxed atomic load per frame.
+enum { TUNE_B = 10, TUNE_SAMPLES = 256, TUNE_N = 16 };
+static _Atomic uint64_t g_psnap_req_ns;
+static _Atomic uint32_t g_psnap_seq;
+static _Atomic int g_psnap_ready;
+static float g_psnap_v[TUNE_N];
+
+int vka_pace_snapshot(float *out, int n) {
+    atomic_store_explicit(&g_psnap_req_ns, now_ns(), memory_order_relaxed);
+    if (!out || n <= 0 || !atomic_load_explicit(&g_psnap_ready, memory_order_acquire)) return 0;
+    int m = n < TUNE_N ? n : TUNE_N;
+    float tmp[TUNE_N];
+    for (int tries = 0; tries < 4; tries++) {
+        uint32_t s1 = atomic_load_explicit(&g_psnap_seq, memory_order_acquire);
+        if (s1 & 1u) continue;
+        for (int i = 0; i < m; i++) tmp[i] = g_psnap_v[i];
+        uint32_t s2 = atomic_load_explicit(&g_psnap_seq, memory_order_acquire);
+        if (s1 == s2) {
+            memcpy(out, tmp, (size_t)m * sizeof(float));
+            return m;
+        }
+    }
+    return 0;
+}
+
+static void tune_tick(uint64_t now, uint64_t f, double period_s, uint64_t draws, uint64_t rec, uint64_t cpu) {
+    uint64_t req = atomic_load_explicit(&g_psnap_req_ns, memory_order_relaxed);
+    if (!req || now < req || now - req >= 5000000000ull) return;
+
+    typedef struct {
+        uint64_t ns, frames, drops, draws, rps, brk, rec_ns, cpu_ns;
+    } tune_bucket;
+    static tune_bucket ring[TUNE_B];
+    static int ring_n, ring_i;
+    static uint64_t b_t0, b_draws0, b_rp0, b_brk0, b_rec0, b_cpu0;
+    static uint64_t cur_f, cur_drops, sampled;
+    static uint32_t gpu_ring[TUNE_SAMPLES], span_ring[TUNE_SAMPLES];
+    static int gpu_n, gpu_i, span_n, span_i;
+
+    uint64_t rp = vka_n_rp;
+    uint64_t bin = 0, bkept = 0, blate = 0;
+    vka_rp_bar_counts(&bin, &bkept, &blate);
+    uint64_t brk = (bin >= bkept ? bin - bkept : 0) + blate;
+
+    if (!b_t0 || now - b_t0 > 10000000000ull) {
+        memset(ring, 0, sizeof ring);
+        ring_n = ring_i = gpu_n = gpu_i = span_n = span_i = 0;
+        b_t0 = now; b_draws0 = draws; b_rp0 = rp; b_brk0 = brk; b_rec0 = rec; b_cpu0 = cpu;
+        cur_f = cur_drops = 0;
+        sampled = f > 10 ? f - 10 : 0;
+        return;
+    }
+
+    int64_t min_ns = atomic_load_explicit(&vka_period_min_ns, memory_order_relaxed);
+    int base_itv = min_ns > 25000000ll ? 2 : 1;
+    int k = vkpace_interval(period_s);
+    cur_f++;
+    if (k == 0 || k > base_itv) cur_drops++;
+
+    if (f > 10 + 64 && f - 10 - sampled > 64) sampled = f - 10 - 64;
+    for (uint64_t g = sampled + 1; f > 10 && g <= f - 10; g++) {
+        double gm = mtl_gpu_ms(g);
+        if (gm > 0) {
+            gpu_ring[gpu_i] = vkpace_us(gm);
+            gpu_i = (gpu_i + 1) % TUNE_SAMPLES;
+            if (gpu_n < TUNE_SAMPLES) gpu_n++;
+        }
+        double sp = vka_floor_span_of(g) / 1e6;
+        if (sp > 0) {
+            span_ring[span_i] = vkpace_us(sp);
+            span_i = (span_i + 1) % TUNE_SAMPLES;
+            if (span_n < TUNE_SAMPLES) span_n++;
+        }
+    }
+    if (f > 10 && f - 10 > sampled) sampled = f - 10;
+
+    if (now - b_t0 < 1000000000ull) return;
+
+    tune_bucket b;
+    b.ns = now - b_t0;
+    b.frames = cur_f;
+    b.drops = cur_drops;
+    b.draws = draws >= b_draws0 ? draws - b_draws0 : 0;
+    b.rps = rp >= b_rp0 ? rp - b_rp0 : 0;
+    b.brk = brk >= b_brk0 ? brk - b_brk0 : 0;
+    b.rec_ns = rec >= b_rec0 ? rec - b_rec0 : 0;
+    b.cpu_ns = cpu >= b_cpu0 ? cpu - b_cpu0 : 0;
+    ring[ring_i] = b;
+    ring_i = (ring_i + 1) % TUNE_B;
+    if (ring_n < TUNE_B) ring_n++;
+
+    b_t0 = now; b_draws0 = draws; b_rp0 = rp; b_brk0 = brk; b_rec0 = rec; b_cpu0 = cpu;
+    cur_f = cur_drops = 0;
+
+    uint64_t t_ns = 0, t_f = 0, t_drp = 0, t_drw = 0, t_rp = 0, t_brk = 0, t_rec = 0, t_cpu = 0;
+    for (int i = 0; i < ring_n; i++) {
+        t_ns += ring[i].ns;
+        t_f += ring[i].frames;
+        t_drp += ring[i].drops;
+        t_drw += ring[i].draws;
+        t_rp += ring[i].rps;
+        t_brk += ring[i].brk;
+        t_rec += ring[i].rec_ns;
+        t_cpu += ring[i].cpu_ns;
+    }
+
+    uint32_t gtmp[TUNE_SAMPLES], stmp[TUNE_SAMPLES];
+    if (gpu_n > 0) memcpy(gtmp, gpu_ring, (size_t)gpu_n * sizeof(uint32_t));
+    double gpu_p50 = vkpace_pct(gtmp, gpu_n, 50);
+    double gpu_p90 = vkpace_pct(gtmp, gpu_n, 90);
+    if (span_n > 0) memcpy(stmp, span_ring, (size_t)span_n * sizeof(uint32_t));
+    double e2e_p90 = vkpace_pct(stmp, span_n, 90);
+
+    int fl = -1, flr = 0;
+    (void)vka_floor_state(&fl, &flr);
+    float hr = vka_thermal_headroom();
+    int ts = vka_thermal_status();
+    double nf = t_f ? (double)t_f : 0.0;
+
+    uint32_t seq = atomic_load_explicit(&g_psnap_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_psnap_seq, seq + 1u, memory_order_release);
+    g_psnap_v[0] = t_ns > 0 ? (float)((double)t_f / ((double)t_ns / 1e9)) : 0.0f;
+    g_psnap_v[1] = t_f > 0 ? (float)(100.0 * (double)(t_f >= t_drp ? t_f - t_drp : 0) / (double)t_f) : 100.0f;
+    g_psnap_v[2] = (float)t_drp;
+    g_psnap_v[3] = (float)gpu_p50;
+    g_psnap_v[4] = (float)gpu_p90;
+    g_psnap_v[5] = (float)e2e_p90;
+    g_psnap_v[6] = nf > 0 ? (float)((double)t_rec / 1e6 / nf) : 0.0f;
+    g_psnap_v[7] = nf > 0 ? (float)((double)t_cpu / 1e6 / nf) : 0.0f;
+    g_psnap_v[8] = (float)fl;
+    g_psnap_v[9] = hr;
+    g_psnap_v[10] = (float)ts;
+    g_psnap_v[11] = nf > 0 ? (float)((double)t_drw / nf) : 0.0f;
+    g_psnap_v[12] = nf > 0 ? (float)((double)t_rp / nf) : 0.0f;
+    g_psnap_v[13] = nf > 0 ? (float)((double)t_brk / nf) : 0.0f;
+    g_psnap_v[14] = base_itv == 2 ? 33.333f : 16.667f;
+    g_psnap_v[15] = (float)t_f;
+    atomic_store_explicit(&g_psnap_seq, seq + 2u, memory_order_release);
+    atomic_store_explicit(&g_psnap_ready, 1, memory_order_release);
+}
 static void *th_mgr; static int (*th_st)(void *); static float (*th_hr)(void *, int);   // PEANUTS: the thermal manager, looked up once (th_status)
 static void th_look(void) { void *h = dlopen("libandroid.so", RTLD_NOW); void *(*acq)(void) = h ? (void *(*)(void))dlsym(h, "AThermal_acquireManager") : NULL;
     if (acq) { th_mgr = acq(); th_st = (int (*)(void *))dlsym(h, "AThermal_getCurrentThermalStatus"); th_hr = (float (*)(void *, int))dlsym(h, "AThermal_getThermalHeadroom"); } }
@@ -322,8 +468,9 @@ static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
 }
 static void pace_tick(double period_s) {
     static vkpace P; static uint64_t sampled;
-    int ms = VKA_ENV("DM_VK_PACE_LOG", 5000); if (ms <= 0) return;
     uint64_t now = now_ns(), f = vka_frame(), draws = 0, rec = 0, cpu = vka_worker_sub_cpu(); mtl_stats(NULL, &draws); vka_worker_waits(NULL, &rec);
+    tune_tick(now, f, period_s, draws, rec, cpu);
+    int ms = VKA_ENV("DM_VK_PACE_LOG", 5000); if (ms <= 0) return;
     if (!P.t0) { vkpace_reset(&P, now, f, draws, rec, cpu); sampled = f > 10 ? f - 10 : 0; return; }   // (sampled <= f - 10 from here on: the catch-up below cannot wrap)
     vkpace_frame(&P, period_s);
     if (f > 10 + 64 && f - 10 - sampled > 64) sampled = f - 10 - 64;   // (the rings keep 64 frames)

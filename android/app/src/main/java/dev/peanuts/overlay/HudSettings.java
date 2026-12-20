@@ -121,6 +121,8 @@ public final class HudSettings {
         size(c, box, p);
         choice(c, box, "With bottom stats", new String[] {"Hide", "Show"}, new String[] {"hide", "show"}, () -> p.getBoolean(Hud.HIDE_FOR_STATS, true) ? "hide" : "show",
                 v -> p.edit().putBoolean(Hud.HIDE_FOR_STATS, v.equals("hide")).apply(), ID + 40);
+        choice(c, box, "Tuning HUD", new String[] {"Off", "On"}, new String[] {"off", "on"}, () -> Hud.tuning(p) ? "on" : "off",
+                v -> p.edit().putBoolean(Hud.TUNING, "on".equals(v)).apply(), ID + 50);
         // the item switches stay in the box (their listeners write the preferences) but are shown only for Custom
         // and the throttle dot only under classic, as the pill and the table have no dot (Hud.pill, Hud.table)
         sync[0] = () -> {
