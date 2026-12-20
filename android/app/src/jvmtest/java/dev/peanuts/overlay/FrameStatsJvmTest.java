@@ -66,6 +66,19 @@ public final class FrameStatsJvmTest {
         check(FrameStats.gpuText(11.24f, true, -1, 0).equals("11.2 ms"), "gpu: zero clock ignored");
         check(FrameStats.gpuText(-1f, false, 82, 587).equals("82% 587M"), "gpu: load and clock only");
         check(FrameStats.gpuText(-1f, false, -1, -1).isEmpty(), "gpu: nothing readable");
+        float mBase = FrameStats.gpuMargin(9.28f, 17.84f, 16.667f);
+        check(Math.abs(mBase - 13.3f) < 0.2f, "gpuMargin: MK8D baseline ~13.3, got " + mBase);
+        check(Math.abs(FrameStats.gpuMargin(0f, 0f, 16.667f) - 100f) < 1e-4, "gpuMargin: 0/0 -> 100");
+        check(Math.abs(FrameStats.gpuMargin(20f, 25f, 16.667f)) < 1e-4, "gpuMargin: clamped at 0");
+        check(Float.isNaN(FrameStats.gpuMargin(Float.NaN, 10f, 16.667f)), "gpuMargin: NaN p50");
+        check(Float.isNaN(FrameStats.gpuMargin(5f, -1f, 16.667f)), "gpuMargin: negative p90");
+        check(Float.isNaN(FrameStats.gpuMargin(5f, 10f, 0f)), "gpuMargin: zero target");
+        check(FrameStats.thermalLevel(0, 0.4f, 2) == 0, "thermalLevel: green");
+        check(FrameStats.thermalLevel(0, 0.9f, 0) == 1, "thermalLevel: yellow by headroom");
+        check(FrameStats.thermalLevel(1, Float.NaN, 0) == 1, "thermalLevel: yellow by status");
+        check(FrameStats.thermalLevel(2, 0.5f, 0) == 2, "thermalLevel: red by status");
+        check(FrameStats.thermalLevel(0, 1.05f, 0) == 2, "thermalLevel: red by headroom");
+        check(FrameStats.thermalLevel(-1, Float.NaN, 1) == 1, "thermalLevel: fallback");
         System.out.println("ok");
     }
 }

@@ -38,6 +38,10 @@ public final class Hud {
     static final String PREFS = "launcher";
     static final String STYLE = "pn_overlay_style", PRESET = "pn_overlay_preset", CORNER = "pn_overlay_corner", SCALE = "pn_overlay_scale";
     static final String HIDE_FOR_STATS = "pn_overlay_hide_for_stats";
+    static final String TUNING = "pn_overlay_tuning";
+
+    /** Overlay › Tuning HUD: compact rolling benchmark/tuning telemetry overlay, off by default */
+    static boolean tuning(SharedPreferences p) { return p.getBoolean(TUNING, false); }
 
     /** Overlay › With bottom stats: the overlay over the game hides while the second screen shows the stats page (dev.peanuts.ui.GameScreen.statsShowing), on by default */
     public static boolean hideForStats(Context c) { return prefs(c).getBoolean(HIDE_FOR_STATS, true); }
@@ -48,7 +52,7 @@ public final class Hud {
     private static int sentCorner = -1;
 
     /** The bad value's red (the pill's and the table's alert, beside Look.BAD's orange) */
-    private static final int RED = 0xFFF44336;
+    private static final int GREEN = 0xFF4CAF50, YELLOW = 0xFFFFC107, RED = 0xFFF44336;
     /** BARS: the table graph's columns, a frame each; WINDOW: the frames the target (median) and 1% low use (the host's ring, PN_FT_CAP) */
     private static final int BARS = 48, WINDOW = 512;
     /** The graph row's height against a text row: its bars on pace are 5/8 high, so a full row left a gap under the fps */
@@ -57,6 +61,7 @@ public final class Hud {
 
     private static volatile String driver;
     private static final float[] frames = new float[WINDOW];
+    private static final float[] paceBuf = new float[16];
 
     @SuppressWarnings("deprecation")
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_MULTI_PROCESS); }
@@ -85,7 +90,7 @@ public final class Hud {
     static String preset(SharedPreferences p) { return p.getString(PRESET, "pill".equals(style(p)) ? "normal" : HudSettings.DEFAULT_PRESET); }
 
     /** Whether an item of the table that Overlay.tick has no switch of its own for is on (the early return) */
-    public static boolean extra(Context c) { return item(c, "graph") || item(c, "driver") || item(c, "power"); }
+    public static boolean extra(Context c) { return item(c, "graph") || item(c, "driver") || item(c, "power") || tuning(prefs(c)); }
 
     /** The short driver name the DRV row shows, null before GameActivity set it (the second screen's stats page, dev.peanuts.ui.StatsView) */
     public static String driverName() { return driver; }
@@ -121,6 +126,10 @@ public final class Hud {
         SharedPreferences p = prefs(c);
         sendCorner(p);
         int scale = p.getInt(SCALE, 100);
+        if (tuning(p)) {
+            graphOff();
+            return scaled(build(tuningRows(rate, fresh, level)), Math.max(25, Math.round(scale * PILL_BASE * tableFit)));
+        }
         String style = style(p);
         if ("classic".equals(style)) { graphOff(); return scaled(classic, scale); }
         if ("pill".equals(style)) return fit(c, pill(c, p, rate, fresh, level, batTemp, batLevel, charging, memTotal, memAvail, memLow), Math.round(scale * PILL_BASE));
@@ -361,7 +370,7 @@ public final class Hud {
      */
     public static int[] margins(android.view.View view, int h, int l, int t, int r) {
         SharedPreferences p = prefs(view.getContext());
-        boolean pill = "pill".equals(style(p)), table = "table".equals(style(p));
+        boolean tune = tuning(p), pill = !tune && "pill".equals(style(p)), table = tune || "table".equals(style(p));
         float dp = view.getResources().getDisplayMetrics().density, radius = pill ? -1f : TABLE_CORNER_DP * dp;
         if (pill) fitTo(view, view.getMeasuredWidth());
         if (table) tableFitTo(view, view.getMeasuredHeight());
@@ -487,5 +496,64 @@ public final class Hud {
         s.setSpan(new ForegroundColorSpan(color), a, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (size != 1f) s.setSpan(new RelativeSizeSpan(size), a, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (bold) s.setSpan(new TypefaceSpan("sans-serif-medium"), a, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);   // medium, as the in-game panel and the stats page
+    }
+
+    private static int levelColor(int lv) {
+        return lv == 2 ? RED : lv == 1 ? YELLOW : lv == 0 ? GREEN : SECONDARY;
+    }
+
+    /** Compact Benchmark / Tuning HUD rows backed by Bridge.paceStatsSafe (1 Hz rolling snapshot in vka_perf.c). */
+    private static List<Row> tuningRows(float[] rate, boolean fresh, int fallbackLevel) {
+        List<Row> rows = new ArrayList<>();
+        int m = Bridge.paceStatsSafe(paceBuf);
+        if (m < 15) {
+            Row r = new Row(0, "FPS", fresh ? fmt("%.1f FPS | warming…", rate[0]) : "-- | warming…");
+            r.big = true;
+            r.color = SECONDARY;
+            rows.add(r);
+            String drv = driver;
+            if (drv != null) { Row d = new Row(2, "", drv); d.color = GREY; rows.add(d); }
+            return rows;
+        }
+        float fps = paceBuf[0], lockPct = paceBuf[1];
+        int drops = Math.max(0, Math.round(paceBuf[2]));
+        float gpuP50 = paceBuf[3], gpuP90 = paceBuf[4], e2eP90 = paceBuf[5];
+        float recMs = paceBuf[6], cpuMs = paceBuf[7];
+        float flrPct = paceBuf[8], thermalHr = paceBuf[9];
+        int thStatus = Math.round(paceBuf[10]);
+        float drawsPf = paceBuf[11], rpPf = paceBuf[12], barBreaksPf = paceBuf[13];
+        float targetMs = paceBuf[14] > 0f ? paceBuf[14] : 16.667f;
+
+        Row rFps = new Row(0, "FPS", fmt("%.1f | Lock %.1f%% (%d drp)", fps, lockPct, drops));
+        rFps.big = true;
+        rFps.color = lockPct >= 99f ? GREEN : lockPct >= 95f ? YELLOW : RED;
+        rows.add(rFps);
+
+        float margin = FrameStats.gpuMargin(gpuP50, gpuP90, targetMs);
+        String gpuVal = gpuP50 >= 0f && gpuP90 >= 0f
+                ? fmt("%.1f/%.1f ms | M %.0f", gpuP50, gpuP90, Float.isNaN(margin) ? 0f : margin)
+                : "--";
+        Row rGpu = new Row(0, "GPU", gpuVal);
+        rGpu.color = Float.isNaN(margin) ? SECONDARY : margin >= 25f ? GREEN : margin >= 10f ? YELLOW : RED;
+        rows.add(rGpu);
+
+        String e2eStr = e2eP90 >= 0f ? fmt("%.1f", e2eP90) : "--";
+        Row rE2e = new Row(0, "E2E/Rec", fmt("%s | %.1f/%.1f ms", e2eStr, recMs, cpuMs));
+        rE2e.color = e2eP90 < 0f ? SECONDARY : e2eP90 <= targetMs ? GREEN : e2eP90 <= targetMs * 1.25f ? YELLOW : RED;
+        rows.add(rE2e);
+
+        String flr = flrPct >= 0f ? fmt("%.0f%%", flrPct) : "--";
+        String hr = !Float.isNaN(thermalHr) ? fmt("%.2f", thermalHr) : (thStatus >= 0 ? "s" + thStatus : "--");
+        Row rTh = new Row(1, "Flr/Th", flr + " | hr " + hr);
+        rTh.color = levelColor(FrameStats.thermalLevel(thStatus, thermalHr, fallbackLevel));
+        rows.add(rTh);
+
+        Row rDrw = new Row(1, "Draw/RP", fmt("%.0f / %.0f (brk %.1f)", drawsPf, rpPf, barBreaksPf));
+        rDrw.color = SECONDARY;
+        rows.add(rDrw);
+
+        String drv = driver;
+        if (drv != null) { Row d = new Row(2, "", drv); d.color = GREY; rows.add(d); }
+        return rows;
     }
 }

@@ -51,6 +51,7 @@ void pn_ft_reset(void) {
 // Same guard as peanuts_services.c, whose JNI functions this library also holds.
 #if defined(__ANDROID__)
 #include <jni.h>
+__attribute__((weak)) int vka_pace_snapshot(float *out, int n);
 JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_frameTimes(JNIEnv *env, jclass cls, jfloatArray out) {
     (void)cls;
     if (!out) return 0;
@@ -58,6 +59,17 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_frameTimes(JNIEnv *env, jclass cl
     if (n > PN_FT_CAP) n = PN_FT_CAP;
     float buf[PN_FT_CAP];
     int m = pn_ft_read(buf, (int)n);
+    if (m > 0) (*env)->SetFloatArrayRegion(env, out, 0, m, buf);
+    return (jint)m;
+}
+JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_paceStats(JNIEnv *env, jclass cls, jfloatArray out) {
+    (void)cls;
+    if (!out || !vka_pace_snapshot) return 0;
+    jsize n = (*env)->GetArrayLength(env, out);
+    if (n <= 0) return 0;
+    if (n > 16) n = 16;
+    float buf[16];
+    int m = vka_pace_snapshot(buf, (int)n);
     if (m > 0) (*env)->SetFloatArrayRegion(env, out, 0, m, buf);
     return (jint)m;
 }

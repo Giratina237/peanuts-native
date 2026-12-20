@@ -128,4 +128,20 @@ public final class FrameStats {
         }
         return b.toString();
     }
+
+    /** GPU Margin (0..100) from GPU busy p50/p90 ms against target frame period ms; NaN if inputs are invalid. */
+    public static float gpuMargin(float p50Ms, float p90Ms, float targetMs) {
+        if (!(targetMs > 0f) || !(p50Ms >= 0f) || !(p90Ms >= 0f)) return Float.NaN;
+        float h50 = Math.max(0f, 1f - p50Ms / targetMs);
+        float h90 = Math.max(0f, 1f - p90Ms / targetMs);
+        return Math.max(0f, Math.min(100f, 100f * (0.3f * h50 + 0.7f * h90)));
+    }
+
+    /** Thermal color level (0 green, 1 yellow, 2 red) from thermal status and headroom, falling back to fallbackLevel when neither is available. */
+    public static int thermalLevel(int status, float headroom, int fallbackLevel) {
+        if (status >= 2 || (!Float.isNaN(headroom) && headroom >= 1.0f)) return 2;
+        if (status == 1 || (!Float.isNaN(headroom) && headroom >= 0.85f)) return 1;
+        if (status == 0 || (!Float.isNaN(headroom) && headroom >= 0f)) return 0;
+        return fallbackLevel;
+    }
 }
