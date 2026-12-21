@@ -117,9 +117,10 @@ public final class TuningBaseline {
     }
 
     public enum HistoryMetric {
-        LOCK("LOCK %"),
+        OVERALL("Overall"),
         HR_P90("p90 HR"),
         HR_P50("p50 HR"),
+        LOCK("LOCK %"),
         MARGIN("Margin");
 
         public final String label;
@@ -128,10 +129,23 @@ public final class TuningBaseline {
         public float valueOf(ComboStats c) {
             if (c == null) return Float.NaN;
             switch (this) {
-                case LOCK: return c.avgLock;
+                case OVERALL: return overallScore(c.avgLock, c.avgHeadroomP90Ms);
                 case HR_P90: return c.avgHeadroomP90Ms;
                 case HR_P50: return c.avgHeadroomP50Ms;
+                case LOCK: return c.avgLock;
                 case MARGIN: return c.avgMargin;
+                default: return Float.NaN;
+            }
+        }
+
+        public float valueOfRun(RunEntry r) {
+            if (r == null) return Float.NaN;
+            switch (this) {
+                case OVERALL: return overallScore(r.avgLock, r.avgHeadroomP90Ms);
+                case HR_P90: return r.avgHeadroomP90Ms;
+                case HR_P50: return r.avgHeadroomP50Ms;
+                case LOCK: return r.avgLock;
+                case MARGIN: return r.avgMargin;
                 default: return Float.NaN;
             }
         }
@@ -139,6 +153,7 @@ public final class TuningBaseline {
         public String formatValue(float v) {
             if (Float.isNaN(v)) return "--";
             switch (this) {
+                case OVERALL: return String.format(Locale.ROOT, "%.1f", v);
                 case LOCK: return String.format(Locale.ROOT, "%.1f%%", v);
                 case HR_P90:
                 case HR_P50: return String.format(Locale.ROOT, "%+.1f ms", v);
@@ -150,6 +165,26 @@ public final class TuningBaseline {
         public boolean isHeadroom() {
             return this == HR_P90 || this == HR_P50;
         }
+    }
+
+    /** Overall score Lock component (0..60 pts), zoomed to 70%..100% so real drops aren't flattened. */
+    public static float lockScore(float avgLock) {
+        if (Float.isNaN(avgLock)) return 0f;
+        float t = Math.max(0f, Math.min(1f, (avgLock - 70f) / 30f));
+        return t * 60f;
+    }
+
+    /** Overall score Headroom component (0..40 pts): -2.0ms -> 0, 0.0ms -> 13.3, +4.0ms -> 40.0. */
+    public static float hrScore(float avgHrP90Ms) {
+        if (Float.isNaN(avgHrP90Ms)) return 0f;
+        float t = Math.max(0f, Math.min(1f, (avgHrP90Ms + 2f) / 6f));
+        return t * 40f;
+    }
+
+    /** Combined Overall score (0..100 pts) = lockScore(0..60) + hrScore(0..40). */
+    public static float overallScore(float avgLock, float avgHrP90Ms) {
+        if (Float.isNaN(avgLock) && Float.isNaN(avgHrP90Ms)) return Float.NaN;
+        return lockScore(avgLock) + hrScore(avgHrP90Ms);
     }
 
     /** Immutable snapshot of active-gameplay session metrics for the Pause Summary Card & Copy action. */
@@ -410,7 +445,7 @@ public final class TuningBaseline {
         List<ComboStats> list = new ArrayList<>();
         if (combos == null || combos.isEmpty()) return list;
         for (ComboStats c : combos.values()) if (c != null) list.add(c);
-        final HistoryMetric m = metric != null ? metric : HistoryMetric.LOCK;
+        final HistoryMetric m = metric != null ? metric : HistoryMetric.OVERALL;
         Collections.sort(list, (a, b) -> {
             float va = m.valueOf(a), vb = m.valueOf(b);
             boolean na = Float.isNaN(va), nb = Float.isNaN(vb);
@@ -419,6 +454,155 @@ public final class TuningBaseline {
             return Long.compare(b.activeFrames, a.activeFrames);
         });
         return list;
+    }
+
+    /**
+     * Select the {@code limit} most recently tested combos by {@code lastTs} descending (limit <= 0 = all).
+     * When {@code chronological} is true, returns them oldest -> newest (left to right);
+     * otherwise ranks them descending by {@code metric}.
+     */
+    public static List<ComboStats> sliceRecentCombos(Map<String, ComboStats> combos, int limit,
+                                                     boolean chronological, HistoryMetric metric) {
+        List<ComboStats> all = new ArrayList<>();
+        if (combos == null || combos.isEmpty()) return all;
+        for (ComboStats c : combos.values()) if (c != null) all.add(c);
+        // Sort newest -> oldest by ISO-8601 UTC lastTs
+        Collections.sort(all, (a, b) -> {
+            int cmp = b.lastTs.compareTo(a.lastTs);
+            if (cmp != 0) return cmp;
+            return Long.compare(b.activeFrames, a.activeFrames);
+        });
+        List<ComboStats> sliced = (limit > 0 && all.size() > limit)
+                ? new ArrayList<>(all.subList(0, limit))
+                : all;
+        if (chronological) {
+            Collections.reverse(sliced);   // oldest -> newest
+            return sliced;
+        }
+        final HistoryMetric m = metric != null ? metric : HistoryMetric.OVERALL;
+        Collections.sort(sliced, (a, b) -> {
+            float va = m.valueOf(a), vb = m.valueOf(b);
+            boolean na = Float.isNaN(va), nb = Float.isNaN(vb);
+            if (na != nb) return na ? 1 : -1;
+            if (!na && va != vb) return Float.compare(vb, va);
+            return Long.compare(b.activeFrames, a.activeFrames);
+        });
+        return sliced;
+    }
+
+    /** Return up to {@code k} indices into {@code list} with the highest {@code metric} scores (descending). */
+    public static int[] topIndices(List<ComboStats> list, HistoryMetric metric, int k) {
+        if (list == null || list.isEmpty() || k <= 0) return new int[0];
+        final HistoryMetric m = metric != null ? metric : HistoryMetric.OVERALL;
+        List<Integer> idx = new ArrayList<>(list.size());
+        for (int i = 0; i < list.size(); i++) {
+            if (!Float.isNaN(m.valueOf(list.get(i)))) idx.add(i);
+        }
+        Collections.sort(idx, (ia, ib) -> {
+            float va = m.valueOf(list.get(ia)), vb = m.valueOf(list.get(ib));
+            if (va != vb) return Float.compare(vb, va);
+            return Long.compare(list.get(ib).activeFrames, list.get(ia).activeFrames);
+        });
+        int n = Math.min(k, idx.size());
+        int[] out = new int[n];
+        for (int i = 0; i < n; i++) out[i] = idx.get(i);
+        return out;
+    }
+
+    /** Parse a single JSONL line from runs_<titleid>.jsonl into a RunEntry, or null if invalid. */
+    public static RunEntry parseRunLine(String line) {
+        if (line == null) return null;
+        String s = line.trim();
+        if (s.isEmpty() || s.charAt(0) != '{') return null;
+        float lock = parseFloat(s, "avg_lock");
+        float p90 = parseFloat(s, "avg_headroom_p90_ms");
+        if (Float.isNaN(p90)) p90 = parseFloat(s, "avg_headroom_ms");
+        float p50 = parseFloat(s, "avg_headroom_p50_ms");
+        float margin = parseFloat(s, "avg_margin");
+        int frames = parseInt(s, "active_frames");
+        if (Float.isNaN(lock) || Float.isNaN(p90) || Float.isNaN(margin) || frames <= 0) return null;
+        String ts = parseString(s, "ts");
+        String appVer = parseString(s, "app_version");
+        String drv = parseString(s, "driver_tag");
+        return new RunEntry(ts, appVer, drv, frames, lock, p50, p90, margin);
+    }
+
+    /** Load all valid RunEntry rows from runs_<titleid>.jsonl via TuningStore. */
+    public static List<RunEntry> loadRuns(TuningStore store, String titleId) {
+        List<RunEntry> out = new ArrayList<>();
+        if (store == null) return out;
+        String text = store.readText(runsName(titleId), 4 * 1024 * 1024);
+        if (text == null || text.isEmpty()) return out;
+        int start = 0;
+        while (start < text.length()) {
+            int nl = text.indexOf('\n', start);
+            String line = nl >= 0 ? text.substring(start, nl) : text.substring(start);
+            RunEntry e = parseRunLine(line);
+            if (e != null) out.add(e);
+            if (nl < 0) break;
+            start = nl + 1;
+        }
+        return out;
+    }
+
+    /** Rebuild frame-weighted ComboStats map from a list of RunEntry items. */
+    public static Map<String, ComboStats> rebuildCombosFromRuns(List<RunEntry> runs) {
+        Map<String, ComboStats> map = new LinkedHashMap<>();
+        if (runs == null) return map;
+        for (RunEntry e : runs) {
+            if (e == null || e.activeFrames <= 0) continue;
+            String key = comboKey(e.appVersion, e.driverTag);
+            map.put(key, mergeCombo(map.get(key), e));
+        }
+        return map;
+    }
+
+    /** Group RunEntry items by comboKey ("<app_version>|<driver_tag>"). */
+    public static Map<String, List<RunEntry>> groupRunsByCombo(List<RunEntry> runs) {
+        Map<String, List<RunEntry>> map = new LinkedHashMap<>();
+        if (runs == null) return map;
+        for (RunEntry e : runs) {
+            if (e == null) continue;
+            String key = comboKey(e.appVersion, e.driverTag);
+            List<RunEntry> bucket = map.get(key);
+            if (bucket == null) { bucket = new ArrayList<>(); map.put(key, bucket); }
+            bucket.add(e);
+        }
+        return map;
+    }
+
+    /** Write the full runs_<titleid>.jsonl atomically from a list of RunEntry items. */
+    public static boolean writeRuns(TuningStore store, String titleId, List<RunEntry> runs) {
+        if (store == null || runs == null) return false;
+        StringBuilder sb = new StringBuilder();
+        for (RunEntry e : runs) {
+            if (e != null) sb.append(toJsonLine(e)).append('\n');
+        }
+        return store.writeText(runsName(titleId), sb.toString());
+    }
+
+    /**
+     * Delete a specific run (by index in {@code runs_<titleid>.jsonl}), rewrite runs_<titleid>.jsonl,
+     * and recompute + persist combos_<titleid>.json atomically. Returns the removed RunEntry or null.
+     */
+    public static RunEntry deleteRunAndRebuild(TuningStore store, String titleId, int runIndex) {
+        if (store == null) return null;
+        List<RunEntry> runs = loadRuns(store, titleId);
+        if (runIndex < 0 || runIndex >= runs.size()) return null;
+        RunEntry removed = runs.remove(runIndex);
+        if (!writeRuns(store, titleId, runs)) return null;
+        writeCombos(store, combosName(titleId), rebuildCombosFromRuns(runs));
+        return removed;
+    }
+
+    /** Restore a previously deleted run at {@code insertIndex} (clamped) and rebuild combos_<titleid>.json. */
+    public static boolean restoreRunAndRebuild(TuningStore store, String titleId, RunEntry entry, int insertIndex) {
+        if (store == null || entry == null) return false;
+        List<RunEntry> runs = loadRuns(store, titleId);
+        int idx = Math.max(0, Math.min(runs.size(), insertIndex));
+        runs.add(idx, entry);
+        if (!writeRuns(store, titleId, runs)) return false;
+        return writeCombos(store, combosName(titleId), rebuildCombosFromRuns(runs));
     }
 
     public float curAvgLock() { return samples > 0 ? (float) (lockSum / samples) : Float.NaN; }

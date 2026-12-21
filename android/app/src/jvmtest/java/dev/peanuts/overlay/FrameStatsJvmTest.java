@@ -243,6 +243,41 @@ public final class FrameStatsJvmTest {
                 java.util.List<TuningBaseline.ComboStats> byHr50 = TuningBaseline.rankCombos(rankMap, TuningBaseline.HistoryMetric.HR_P50);
                 check("d2".equals(byHr50.get(0).driverTag) && "d1".equals(byHr50.get(2).driverTag),
                         "rankCombos HR_P50 places NaN last");
+
+                // Overall scoring formula (Lock 0..60 zoomed 70..100%, HR 0..40 zoomed -2..+4ms)
+                check(Math.abs(TuningBaseline.lockScore(70f) - 0f) < 0.01f && Math.abs(TuningBaseline.lockScore(85f) - 30f) < 0.01f
+                        && Math.abs(TuningBaseline.lockScore(100f) - 60f) < 0.01f && Math.abs(TuningBaseline.lockScore(50f) - 0f) < 0.01f,
+                        "lockScore 70..100 -> 0..60");
+                check(Math.abs(TuningBaseline.hrScore(-2f) - 0f) < 0.01f && Math.abs(TuningBaseline.hrScore(0f) - 13.333f) < 0.05f
+                        && Math.abs(TuningBaseline.hrScore(4f) - 40f) < 0.01f && Math.abs(TuningBaseline.hrScore(8f) - 40f) < 0.01f,
+                        "hrScore -2..+4 -> 0..40");
+                check(Math.abs(TuningBaseline.overallScore(100f, 4f) - 100f) < 0.01f, "overallScore max 100");
+
+                // Recency slice + chronological ordering + Top-3 indices
+                java.util.List<TuningBaseline.ComboStats> recent2 = TuningBaseline.sliceRecentCombos(rankMap, 2, true, TuningBaseline.HistoryMetric.OVERALL);
+                check(recent2.size() == 2 && "d2".equals(recent2.get(0).driverTag) && "d3".equals(recent2.get(1).driverTag),
+                        "sliceRecentCombos last 2 chronological oldest->newest");
+                int[] top2 = TuningBaseline.topIndices(recent2, TuningBaseline.HistoryMetric.OVERALL, 2);
+                check(top2.length == 2 && top2[0] == 0 && top2[1] == 1, "topIndices ranks d2 above d3");
+
+                // Per-run outlier pruning (deleteRunAndRebuild) + undo (restoreRunAndRebuild)
+                TuningBaseline.RunEntry r1 = new TuningBaseline.RunEntry("2026-12-21T10:00:00Z", "v1", "drvA", 1000, 99.0f, 7.0f, 2.0f, 25f);
+                TuningBaseline.RunEntry r2 = new TuningBaseline.RunEntry("2026-12-21T10:05:00Z", "v1", "drvA", 1000, 75.0f, 3.0f, -1.5f, 5f);
+                TuningBaseline.appendRunLine(primary, TuningBaseline.runsName("prune_test"), r1);
+                TuningBaseline.appendRunLine(primary, TuningBaseline.runsName("prune_test"), r2);
+                TuningBaseline.updateCombos(primary, TuningBaseline.combosName("prune_test"), r1);
+                TuningBaseline.updateCombos(primary, TuningBaseline.combosName("prune_test"), r2);
+                check(TuningBaseline.loadRuns(primary, "prune_test").size() == 2, "2 runs before prune");
+                TuningBaseline.RunEntry deleted = TuningBaseline.deleteRunAndRebuild(primary, "prune_test", 1);
+                check(deleted != null && Math.abs(deleted.avgLock - 75.0f) < 0.05f, "pruned outlier run");
+                java.util.Map<String, TuningBaseline.ComboStats> afterPrune = TuningBaseline.loadCombos(primary, TuningBaseline.combosName("prune_test"));
+                TuningBaseline.ComboStats prunedCombo = afterPrune.get("v1|drvA");
+                check(prunedCombo != null && prunedCombo.runs == 1 && Math.abs(prunedCombo.avgLock - 99.0f) < 0.05f,
+                        "combo recomputed cleanly after outlier prune");
+                check(TuningBaseline.restoreRunAndRebuild(primary, "prune_test", deleted, 1), "undo restore succeeded");
+                check(TuningBaseline.loadRuns(primary, "prune_test").size() == 2
+                        && TuningBaseline.loadCombos(primary, TuningBaseline.combosName("prune_test")).get("v1|drvA").runs == 2,
+                        "undo restored both runs.jsonl and combos.json");
             } finally {
                 for (java.io.File f2 : primaryDir.listFiles()) f2.delete();
                 primaryDir.delete();
