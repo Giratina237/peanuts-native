@@ -81,18 +81,28 @@ public final class FrameStatsJvmTest {
         check(FrameStats.thermalLevel(-1, Float.NaN, 1) == 1, "thermalLevel: fallback");
 
         // TuningBaseline: active gameplay gating, cumulative avg, deltas, noise deadbands, save guard, pin lock
-        TuningBaseline.Record prev = new TuningBaseline.Record(98.6f, 0.92f, 17.1f, "xdriver_v5", 5979, false);
+        TuningBaseline.Record prev = new TuningBaseline.Record(98.6f, 0.92f, 7.15f, 17.1f, "xdriver_v5", 5979, false);
         String json = TuningBaseline.toJson(prev);
         TuningBaseline.Record parsed = TuningBaseline.parseJson(json);
         check(parsed != null && Math.abs(parsed.avgLock - 98.6f) < 0.02f && Math.abs(parsed.avgHeadroomMs - 0.92f) < 0.02f
+                && Math.abs(parsed.avgHeadroomP50Ms - 7.15f) < 0.02f
                 && Math.abs(parsed.avgMargin - 17.1f) < 0.2f && "xdriver_v5".equals(parsed.driverTag)
                 && parsed.activeFrames == 5979 && !parsed.pinned, "TuningBaseline JSON round-trip");
 
+        // Legacy JSON without avg_headroom_p50_ms loads safely with NaN p50
+        TuningBaseline.Record legacy = TuningBaseline.parseJson(
+                "{\"avg_lock\": 100.0, \"avg_headroom_ms\": -1.29, \"avg_margin\": 15.5, \"driver_tag\": \"xdriver_v5_1_ab\", \"active_frames\": 10786, \"pinned\": false}");
+        check(legacy != null && Float.isNaN(legacy.avgHeadroomP50Ms) && Math.abs(legacy.avgHeadroomMs + 1.29f) < 0.02f, "legacy JSON fallback");
+        TuningBaseline tbLegacy = new TuningBaseline(legacy);
+        check(tbLegacy.addSample(99.8f, 1.2f, 6.8f, 60f, 1f, 800f, 70f), "legacy baseline accepts p50 sample");
+        check(Float.isNaN(tbLegacy.deltaHeadroomP50Ms()) && Math.abs(tbLegacy.deltaHeadroomMs() - 2.49f) < 0.05f, "legacy p50 delta NaN, p90 delta valid");
+
         TuningBaseline tb = new TuningBaseline(parsed);
-        check(!tb.addSample(99.5f, 3.0f, 25f, 60f, 1f, 20f, 5f), "menu sample ignored (draws<=40 && rp<=10)");
+        check(!tb.addSample(99.5f, 3.0f, 7.0f, 25f, 60f, 1f, 20f, 5f), "menu sample ignored (draws<=40 && rp<=10)");
         check(tb.samples() == 0 && tb.activeFrames() == 0, "menu did not accumulate");
-        check(tb.addSample(99.6f, 3.4f, 27.4f, 60f, 1f, 800f, 70f), "active 3D sample accepted");
+        check(tb.addSample(99.6f, 3.4f, 7.45f, 27.4f, 60f, 1f, 800f, 70f), "active 3D sample accepted");
         check(Math.abs(tb.deltaLock() - 1.0f) < 0.05f, "deltaLock +1.0");
+        check(Math.abs(tb.deltaHeadroomP50Ms() - 0.30f) < 0.05f, "deltaHeadroomP50Ms +0.30");
         check(TuningBaseline.classifyDelta(0.15f, TuningBaseline.LOCK_NOISE) == TuningBaseline.DELTA_NOISE, "lock noise deadband");
         check(TuningBaseline.classifyDelta(0.25f, TuningBaseline.LOCK_NOISE) == TuningBaseline.DELTA_GAIN, "lock gain");
         check(TuningBaseline.classifyDelta(-0.25f, TuningBaseline.HEADROOM_NOISE) == TuningBaseline.DELTA_REGRESS, "headroom regress");

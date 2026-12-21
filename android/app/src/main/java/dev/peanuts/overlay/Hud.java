@@ -126,10 +126,6 @@ public final class Hud {
         SharedPreferences p = prefs(c);
         sendCorner(p);
         int scale = p.getInt(SCALE, 100);
-        if (tuning(p)) {
-            graphOff();
-            return null;
-        }
         String style = style(p);
         if ("classic".equals(style)) { graphOff(); return scaled(classic, scale); }
         if ("pill".equals(style)) return fit(c, pill(c, p, rate, fresh, level, batTemp, batLevel, charging, memTotal, memAvail, memLow), Math.round(scale * PILL_BASE));
