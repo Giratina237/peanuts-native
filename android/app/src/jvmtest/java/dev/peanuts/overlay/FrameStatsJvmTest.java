@@ -3,7 +3,7 @@ package dev.peanuts.overlay;   // PEANUTS: the stats temperature labelled TEMP (
 public final class FrameStatsJvmTest {
     private static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
 
-    public static void main(String[] a) {
+    public static void main(String[] a) throws Exception {
         float[] f = new float[100];
         for (int i = 0; i < 99; i++) f[i] = 33.3f;
         f[99] = 100f;
@@ -79,6 +79,40 @@ public final class FrameStatsJvmTest {
         check(FrameStats.thermalLevel(2, 0.5f, 0) == 2, "thermalLevel: red by status");
         check(FrameStats.thermalLevel(0, 1.05f, 0) == 2, "thermalLevel: red by headroom");
         check(FrameStats.thermalLevel(-1, Float.NaN, 1) == 1, "thermalLevel: fallback");
+
+        // TuningBaseline: active gameplay gating, cumulative avg, deltas, noise deadbands, save guard, pin lock
+        TuningBaseline.Record prev = new TuningBaseline.Record(98.6f, 0.92f, 17.1f, "xdriver_v5", 5979, false);
+        String json = TuningBaseline.toJson(prev);
+        TuningBaseline.Record parsed = TuningBaseline.parseJson(json);
+        check(parsed != null && Math.abs(parsed.avgLock - 98.6f) < 0.02f && Math.abs(parsed.avgHeadroomMs - 0.92f) < 0.02f
+                && Math.abs(parsed.avgMargin - 17.1f) < 0.2f && "xdriver_v5".equals(parsed.driverTag)
+                && parsed.activeFrames == 5979 && !parsed.pinned, "TuningBaseline JSON round-trip");
+
+        TuningBaseline tb = new TuningBaseline(parsed);
+        check(!tb.addSample(99.5f, 3.0f, 25f, 60f, 1f, 20f, 5f), "menu sample ignored (draws<=40 && rp<=10)");
+        check(tb.samples() == 0 && tb.activeFrames() == 0, "menu did not accumulate");
+        check(tb.addSample(99.6f, 3.4f, 27.4f, 60f, 1f, 800f, 70f), "active 3D sample accepted");
+        check(Math.abs(tb.deltaLock() - 1.0f) < 0.05f, "deltaLock +1.0");
+        check(TuningBaseline.classifyDelta(0.15f, TuningBaseline.LOCK_NOISE) == TuningBaseline.DELTA_NOISE, "lock noise deadband");
+        check(TuningBaseline.classifyDelta(0.25f, TuningBaseline.LOCK_NOISE) == TuningBaseline.DELTA_GAIN, "lock gain");
+        check(TuningBaseline.classifyDelta(-0.25f, TuningBaseline.HEADROOM_NOISE) == TuningBaseline.DELTA_REGRESS, "headroom regress");
+        check(TuningBaseline.classifyDelta(0.9f, TuningBaseline.MARGIN_NOISE) == TuningBaseline.DELTA_NOISE, "margin noise deadband");
+        java.io.File tmp = java.io.File.createTempFile("tuning_baseline_test_", ".json");
+        try {
+            check(!tb.saveIfEligible(tmp, "xdriver_v5.1"), "under 1800 active frames must not save");
+            for (int i = 0; i < 35; i++) tb.addSample(99.6f, 3.4f, 27.4f, 60f, 1f, 800f, 70f);
+            check(tb.activeFrames() >= TuningBaseline.MIN_SAVE_FRAMES, "reached >= 1800 frames");
+            tb.setPinned(true);
+            check(!tb.saveIfEligible(tmp, "xdriver_v5.1"), "pinned baseline must not overwrite");
+            tb.setPinned(false);
+            check(tb.saveIfEligible(tmp, "xdriver_v5.1"), "eligible unpinned run saves");
+            TuningBaseline.Record saved = TuningBaseline.load(tmp);
+            check(saved != null && "xdriver_v5.1".equals(saved.driverTag) && saved.activeFrames >= 1800, "saved baseline reload");
+            tb.resetRun();
+            check(tb.samples() == 0 && tb.activeFrames() == 0 && tb.hasPrevious(), "resetRun zeroes current only");
+        } finally {
+            tmp.delete();
+        }
         System.out.println("ok");
     }
 }
