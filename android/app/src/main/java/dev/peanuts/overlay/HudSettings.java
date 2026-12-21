@@ -125,6 +125,7 @@ public final class HudSettings {
         choice(c, box, "Tuning HUD", new String[] {"Off", "On"}, new String[] {"off", "on"}, () -> Hud.tuning(p) ? "on" : "off",
                 v -> p.edit().putBoolean(Hud.TUNING, "on".equals(v)).apply(), ID + 50);
         tuningFolderRow(c, box);
+        tuningHistoryRow(c, box);
         // the item switches stay in the box (their listeners write the preferences) but are shown only for Custom
         // and the throttle dot only under classic, as the pill and the table have no dot (Hud.pill, Hud.table)
         sync[0] = () -> {
@@ -253,6 +254,34 @@ public final class HudSettings {
                         .show();
             }
         });
+        box.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+
+    /** Tuning History row in Overlay settings: opens the Canvas combo comparison chart. */
+    private static void tuningHistoryRow(Context c, LinearLayout box) {
+        float dp = c.getResources().getDisplayMetrics().density;
+        int textColor = 0xFFFFFFFF;
+        float textPx = 14 * dp;
+        for (int i = 0; i < box.getChildCount(); i++) {
+            View v = box.getChildAt(i);
+            if (v instanceof CheckBox && String.valueOf(((CheckBox) v).getText()).startsWith(MASTER)) { textColor = ((CheckBox) v).getCurrentTextColor(); textPx = ((CheckBox) v).getTextSize(); break; }
+        }
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setClickable(true);
+        row.setFocusable(true);
+        int pv = Math.round(10 * dp);
+        row.setPadding(0, pv, 0, pv);
+        TextView name = new TextView(c), val = new TextView(c);
+        for (TextView t : new TextView[] {name, val}) { t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, textPx); t.setSingleLine(true); }
+        name.setTextColor(textColor);
+        name.setText("Tuning History");
+        val.setTextColor(0xFFFFD54F);
+        val.setText("View graph \u25B8");
+        row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(val, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        row.setOnClickListener(v -> TuningHistoryDialog.showLatest(c));
         box.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     }
 

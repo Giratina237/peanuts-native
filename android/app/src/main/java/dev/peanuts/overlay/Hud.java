@@ -62,6 +62,7 @@ public final class Hud {
 
     private static volatile String driver;
     private static volatile boolean latencyOn;
+    private static volatile float lastLow1 = Float.NaN;
     private static final float[] frames = new float[WINDOW];
 
     @SuppressWarnings("deprecation")
@@ -170,6 +171,7 @@ public final class Hud {
             rows.add(h);
         }
         float low = n >= 10 ? FrameStats.onePercentLowFps(frames, n) : Float.NaN;
+        if (!Float.isNaN(low)) lastLow1 = low;
         if (low1 && !Float.isNaN(low)) rows.add(row(0, "1% low", fmt("%.0f", low), -1, FrameStats.lowLevel(low, target)));
         if (ft) rows.add(row(0, "Frame", fmt("%.1f ms", rate[2]), -1, pace));
         if (has.test("gpu")) {
@@ -226,6 +228,10 @@ public final class Hud {
     private static float watts = Float.NaN;
     private static long powerAt;
     private static boolean powerRead, wasCharging;
+
+    /** Zero-cost read of the last cached power draw (W) and 1% low FPS for TuningSummaryCard. */
+    static float lastPowerW() { return powerRead && !wasCharging ? watts : Float.NaN; }
+    static float lastLow1Fps() { return lastLow1; }
 
     /**
      * The power in watts, read as the bottom screen stats page reads it (StatsView.battery: the battery's current and voltage, GameStats), every second and averaged

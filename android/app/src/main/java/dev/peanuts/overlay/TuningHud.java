@@ -161,6 +161,12 @@ public final class TuningHud {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         pinLp.leftMargin = Math.round(6 * dp);
         actions.addView(pinBtn, pinLp);
+        TextView historyBtn = makeActionBtn(c, dp, "History");
+        historyBtn.setOnClickListener(v -> openHistory());
+        LinearLayout.LayoutParams histLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        histLp.leftMargin = Math.round(6 * dp);
+        actions.addView(historyBtn, histLp);
         drawer.addView(actions, actLp);
 
         // Shared Tuning Folder row: pick SAF folder or reset to local
@@ -318,6 +324,12 @@ public final class TuningHud {
         float headroomMs = gpuP90 >= 0f ? (targetMs - gpuP90) : Float.NaN;
         float margin = FrameStats.gpuMargin(gpuP50, gpuP90, targetMs);
         lastActiveGame = baseline.addSample(lockPct, headroomMs, headroomP50Ms, margin, fps, dtSec, drawsPf, rpPf);
+        if (lastActiveGame) {
+            int tempC = SocTemp.celsius();
+            float latMs = Hud.latencyEnabled() ? Bridge.latencyMsSafe() : Float.NaN;
+            baseline.addSessionExtras(gpuP50, gpuP90, Hud.lastLow1Fps(), Hud.lastPowerW(),
+                    tempC != SocZones.NONE ? tempC : Integer.MIN_VALUE, latMs);
+        }
 
         // Periodic background checkpoint for last_run_<titleid>.json so force-stop preserves baseline
         if (lastActiveGame && !baseline.isPinned() && baseline.activeFrames() >= TuningBaseline.MIN_SAVE_FRAMES
@@ -426,6 +438,29 @@ public final class TuningHud {
         this.store = SafTuningStore.openStore(ctx);
         syncFolderRow();
         updateFooter();
+    }
+
+    /** Snapshot active gameplay session metrics for the Pause Summary Card (zero idle dilution). */
+    public TuningBaseline.SessionSnapshot snapshotSession() {
+        String drv = Hud.driverName();
+        return baseline.snapshot(buildTag, drv != null ? drv : "System", Hud.latencyEnabled());
+    }
+
+    /** Toggle Pin Baseline from either the Tuning drawer or the Pause Summary Card. */
+    public void togglePinBaseline() {
+        baseline.setPinned(!baseline.isPinned());
+        baseline.savePinState(store, this.titleId);
+        syncPinButton(ctx.getResources().getDisplayMetrics().density);
+    }
+
+    /** Open the Canvas Combo Comparison History dialog for the current title. */
+    public void openHistory() {
+        String drv = Hud.driverName();
+        String activeKey = TuningBaseline.comboKey(buildTag, drv != null ? drv : "System");
+        TuningBaseline.Record prev = baseline.previous();
+        String pinnedKey = (prev != null && baseline.isPinned())
+                ? TuningBaseline.comboKey(prev.appVersion, prev.driverTag) : "";
+        TuningHistoryDialog.show(ctx, store, titleId, activeKey, pinnedKey);
     }
 
     private void syncFolderRow() {

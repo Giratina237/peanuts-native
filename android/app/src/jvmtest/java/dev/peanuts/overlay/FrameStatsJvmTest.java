@@ -214,6 +214,35 @@ public final class FrameStatsJvmTest {
                 // Corrupt/partial JSON returns null safely without throwing
                 check(TuningBaseline.parseJson("{ \"schema\": 1, \"avg_lock\": ") == null, "corrupt last_run ignored safely");
                 check(TuningBaseline.parseCombosJson("{ \"schema\": 1, \"combos\": { \"broken\": ").isEmpty(), "corrupt combos ignored safely");
+
+                // SessionSnapshot, active-gameplay-only extras, Markdown summary, and HistoryMetric ranking
+                TuningBaseline tbSnap = new TuningBaseline(prev);
+                check(!tbSnap.addSample(50f, -5f, 0f, 1f, 30f, 1f, 10f, 2f), "pause/menu sample excluded from snapshot");
+                check(tbSnap.addSample(99.6f, 2.4f, 7.45f, 27.0f, 60f, 1f, 900f, 70f), "active sample 1");
+                tbSnap.addSessionExtras(9.2f, 14.3f, 55f, 5.2f, 64, 28.4f);
+                check(tbSnap.addSample(99.4f, 2.0f, 7.05f, 25.0f, 59f, 1f, 850f, 68f), "active sample 2");
+                tbSnap.addSessionExtras(9.6f, 14.7f, 53f, 5.0f, 68, 29.6f);
+                tbSnap.setPinned(true);
+                TuningBaseline.SessionSnapshot snap = tbSnap.snapshot("0.2.2.5-tuning1", "xdriver_v5.1", true);
+                check(snap.samples == 2 && snap.maxTempC == 68 && Math.abs(snap.avgPowerW - 5.1f) < 0.05f
+                        && Math.abs(snap.avgLatencyMs - 29.0f) < 0.05f && snap.pinned, "SessionSnapshot aggregates");
+                String md = TuningBaseline.formatSummaryMarkdown(snap);
+                check(md.contains("0.2.2.5-tuning1 · xdriver_v5.1") && md.contains("LOCK: 99.5%")
+                        && md.contains("Lat 29.0 ms") && md.contains("[Pinned]"), "Markdown summary with latency & pin");
+                TuningBaseline.SessionSnapshot snapNoLat = tbSnap.snapshot("0.2.2.5-tuning1", "xdriver_v5.1", false);
+                check(!TuningBaseline.formatSummaryMarkdown(snapNoLat).contains("Lat "), "Latency hidden when toggle off");
+                check("1m 15s".equals(TuningBaseline.formatDuration(75f)) && "42s".equals(TuningBaseline.formatDuration(42f)), "formatDuration");
+
+                java.util.Map<String, TuningBaseline.ComboStats> rankMap = new java.util.LinkedHashMap<>();
+                rankMap.put("a|d1", new TuningBaseline.ComboStats("a", "d1", 2, 3000, 96.0f, Float.NaN, -1.5f, 14.0f, "2026-12-21T10:00:00Z"));
+                rankMap.put("b|d2", new TuningBaseline.ComboStats("b", "d2", 3, 5000, 99.5f, 7.2f, 2.4f, 27.0f, "2026-12-21T11:00:00Z"));
+                rankMap.put("c|d3", new TuningBaseline.ComboStats("c", "d3", 1, 2000, 98.0f, 6.5f, 0.5f, 20.0f, "2026-12-21T12:00:00Z"));
+                java.util.List<TuningBaseline.ComboStats> byHr90 = TuningBaseline.rankCombos(rankMap, TuningBaseline.HistoryMetric.HR_P90);
+                check("d2".equals(byHr90.get(0).driverTag) && "d3".equals(byHr90.get(1).driverTag) && "d1".equals(byHr90.get(2).driverTag),
+                        "rankCombos HR_P90 descending");
+                java.util.List<TuningBaseline.ComboStats> byHr50 = TuningBaseline.rankCombos(rankMap, TuningBaseline.HistoryMetric.HR_P50);
+                check("d2".equals(byHr50.get(0).driverTag) && "d1".equals(byHr50.get(2).driverTag),
+                        "rankCombos HR_P50 places NaN last");
             } finally {
                 for (java.io.File f2 : primaryDir.listFiles()) f2.delete();
                 primaryDir.delete();

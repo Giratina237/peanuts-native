@@ -6,8 +6,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
@@ -113,12 +116,112 @@ public final class TuningBaseline {
         }
     }
 
+    public enum HistoryMetric {
+        LOCK("LOCK %"),
+        HR_P90("p90 HR"),
+        HR_P50("p50 HR"),
+        MARGIN("Margin");
+
+        public final String label;
+        HistoryMetric(String label) { this.label = label; }
+
+        public float valueOf(ComboStats c) {
+            if (c == null) return Float.NaN;
+            switch (this) {
+                case LOCK: return c.avgLock;
+                case HR_P90: return c.avgHeadroomP90Ms;
+                case HR_P50: return c.avgHeadroomP50Ms;
+                case MARGIN: return c.avgMargin;
+                default: return Float.NaN;
+            }
+        }
+
+        public String formatValue(float v) {
+            if (Float.isNaN(v)) return "--";
+            switch (this) {
+                case LOCK: return String.format(Locale.ROOT, "%.1f%%", v);
+                case HR_P90:
+                case HR_P50: return String.format(Locale.ROOT, "%+.1f ms", v);
+                case MARGIN: return String.format(Locale.ROOT, "M%.0f", v);
+                default: return "--";
+            }
+        }
+
+        public boolean isHeadroom() {
+            return this == HR_P90 || this == HR_P50;
+        }
+    }
+
+    /** Immutable snapshot of active-gameplay session metrics for the Pause Summary Card & Copy action. */
+    public static final class SessionSnapshot {
+        public final String appVersion;
+        public final String driverTag;
+        public final float activeSec;
+        public final int activeFrames;
+        public final int samples;
+        public final float avgLock;
+        public final float avgFps;
+        public final float avgLow1Fps;
+        public final float avgHeadroomP50Ms;
+        public final float avgHeadroomP90Ms;
+        public final float avgMargin;
+        public final float avgFrameMs;
+        public final float avgGpuP50Ms;
+        public final float avgGpuP90Ms;
+        public final float avgPowerW;
+        public final int maxTempC;
+        public final boolean latencyEnabled;
+        public final float avgLatencyMs;
+        public final Record baseline;
+        public final boolean pinned;
+        public final float deltaLock;
+        public final float deltaHeadroomP50Ms;
+        public final float deltaHeadroomP90Ms;
+        public final float deltaMargin;
+
+        public SessionSnapshot(String appVersion, String driverTag, float activeSec, int activeFrames, int samples,
+                               float avgLock, float avgFps, float avgLow1Fps,
+                               float avgHeadroomP50Ms, float avgHeadroomP90Ms, float avgMargin,
+                               float avgFrameMs, float avgGpuP50Ms, float avgGpuP90Ms,
+                               float avgPowerW, int maxTempC, boolean latencyEnabled, float avgLatencyMs,
+                               Record baseline, boolean pinned,
+                               float deltaLock, float deltaHeadroomP50Ms, float deltaHeadroomP90Ms, float deltaMargin) {
+            this.appVersion = appVersion != null ? appVersion : "";
+            this.driverTag = driverTag != null ? driverTag : "";
+            this.activeSec = activeSec;
+            this.activeFrames = activeFrames;
+            this.samples = samples;
+            this.avgLock = avgLock;
+            this.avgFps = avgFps;
+            this.avgLow1Fps = avgLow1Fps;
+            this.avgHeadroomP50Ms = avgHeadroomP50Ms;
+            this.avgHeadroomP90Ms = avgHeadroomP90Ms;
+            this.avgMargin = avgMargin;
+            this.avgFrameMs = avgFrameMs;
+            this.avgGpuP50Ms = avgGpuP50Ms;
+            this.avgGpuP90Ms = avgGpuP90Ms;
+            this.avgPowerW = avgPowerW;
+            this.maxTempC = maxTempC;
+            this.latencyEnabled = latencyEnabled;
+            this.avgLatencyMs = avgLatencyMs;
+            this.baseline = baseline;
+            this.pinned = pinned;
+            this.deltaLock = deltaLock;
+            this.deltaHeadroomP50Ms = deltaHeadroomP50Ms;
+            this.deltaHeadroomP90Ms = deltaHeadroomP90Ms;
+            this.deltaMargin = deltaMargin;
+        }
+    }
+
     private Record prev;
     private boolean pinned;
     private boolean runLogged;
     private double lockSum, headroomSum, headroomP50Sum, marginSum;
+    private double activeSecSum, fpsSum, low1FpsSum, frameMsSum, gpuP50Sum, gpuP90Sum, powerWSum, latencyMsSum;
     private int samples;
     private int headroomP50Samples;
+    private int low1FpsSamples, frameMsSamples, gpuSamples, powerSamples, latencySamples;
+    private int maxTempC = Integer.MIN_VALUE;
     private int activeFrames;
 
     public TuningBaseline(Record previous) {
@@ -156,9 +259,39 @@ public final class TuningBaseline {
         marginSum += margin;
         samples++;
         float clampedDt = Math.max(0.1f, Math.min(2.5f, dtSec));
+        activeSecSum += clampedDt;
+        if (fps > 0f) {
+            fpsSum += fps;
+            frameMsSum += 1000.0 / fps;
+            frameMsSamples++;
+        }
         int estFrames = fps > 0f ? Math.round(fps * clampedDt) : 0;
         activeFrames += Math.max(1, Math.min(240, estFrames));
         return true;
+    }
+
+    /** Optional 1 Hz active-gameplay extras (only call when addSample returned true, zero overhead while paused). */
+    public void addSessionExtras(float gpuP50Ms, float gpuP90Ms, float low1Fps, float powerW, int tempC, float latencyMs) {
+        if (gpuP50Ms >= 0f && gpuP90Ms >= 0f) {
+            gpuP50Sum += gpuP50Ms;
+            gpuP90Sum += gpuP90Ms;
+            gpuSamples++;
+        }
+        if (!Float.isNaN(low1Fps) && low1Fps > 0f) {
+            low1FpsSum += low1Fps;
+            low1FpsSamples++;
+        }
+        if (!Float.isNaN(powerW) && powerW > 0f) {
+            powerWSum += powerW;
+            powerSamples++;
+        }
+        if (tempC > -100 && tempC < 200 && tempC > maxTempC) {
+            maxTempC = tempC;
+        }
+        if (!Float.isNaN(latencyMs) && latencyMs >= 0f) {
+            latencyMsSum += latencyMs;
+            latencySamples++;
+        }
     }
 
     public void resetRun() {
@@ -166,10 +299,126 @@ public final class TuningBaseline {
         headroomSum = 0.0;
         headroomP50Sum = 0.0;
         marginSum = 0.0;
+        activeSecSum = 0.0;
+        fpsSum = 0.0;
+        low1FpsSum = 0.0;
+        frameMsSum = 0.0;
+        gpuP50Sum = 0.0;
+        gpuP90Sum = 0.0;
+        powerWSum = 0.0;
+        latencyMsSum = 0.0;
         samples = 0;
         headroomP50Samples = 0;
+        low1FpsSamples = 0;
+        frameMsSamples = 0;
+        gpuSamples = 0;
+        powerSamples = 0;
+        latencySamples = 0;
+        maxTempC = Integer.MIN_VALUE;
         activeFrames = 0;
         runLogged = false;
+    }
+
+    public SessionSnapshot snapshot(String appVersion, String driverTag, boolean latencyEnabled) {
+        return new SessionSnapshot(
+                appVersion, driverTag, (float) activeSecSum, activeFrames, samples,
+                curAvgLock(),
+                frameMsSamples > 0 ? (float) (fpsSum / frameMsSamples) : Float.NaN,
+                low1FpsSamples > 0 ? (float) (low1FpsSum / low1FpsSamples) : Float.NaN,
+                curAvgHeadroomP50Ms(), curAvgHeadroomMs(), curAvgMargin(),
+                frameMsSamples > 0 ? (float) (frameMsSum / frameMsSamples) : Float.NaN,
+                gpuSamples > 0 ? (float) (gpuP50Sum / gpuSamples) : Float.NaN,
+                gpuSamples > 0 ? (float) (gpuP90Sum / gpuSamples) : Float.NaN,
+                powerSamples > 0 ? (float) (powerWSum / powerSamples) : Float.NaN,
+                maxTempC, latencyEnabled,
+                latencySamples > 0 ? (float) (latencyMsSum / latencySamples) : Float.NaN,
+                hasPrevious() ? prev : null, pinned,
+                deltaLock(), deltaHeadroomP50Ms(), deltaHeadroomMs(), deltaMargin());
+    }
+
+    public static String formatDuration(float sec) {
+        int s = Math.max(0, Math.round(sec));
+        int m = s / 60;
+        int rem = s % 60;
+        return m > 0 ? (m + "m " + rem + "s") : (rem + "s");
+    }
+
+    /** Compact Markdown/text summary for the Pause card Copy button. */
+    public static String formatSummaryMarkdown(SessionSnapshot s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        String cur = formatTagPair(s.appVersion, s.driverTag);
+        sb.append("**").append(cur.isEmpty() ? "Session" : cur).append("** (")
+                .append(formatDuration(s.activeSec)).append(" · ").append(s.activeFrames).append("f)\n");
+        if (s.samples <= 0) {
+            sb.append("No active 3D gameplay samples yet.");
+            return sb.toString();
+        }
+        sb.append(String.format(Locale.ROOT, "- LOCK: %.1f%%", s.avgLock));
+        if (!Float.isNaN(s.deltaLock)) sb.append(String.format(Locale.ROOT, " (%+.1f)", s.deltaLock));
+        if (!Float.isNaN(s.avgFps)) {
+            sb.append(String.format(Locale.ROOT, " · Avg %.1f FPS", s.avgFps));
+            if (!Float.isNaN(s.avgLow1Fps)) sb.append(String.format(Locale.ROOT, " (1%%L %.0f)", s.avgLow1Fps));
+        }
+        sb.append("\n- HR: ");
+        if (!Float.isNaN(s.avgHeadroomP50Ms)) {
+            sb.append(String.format(Locale.ROOT, "p50 %+.1f", s.avgHeadroomP50Ms));
+            if (!Float.isNaN(s.deltaHeadroomP50Ms)) sb.append(String.format(Locale.ROOT, " (%+.1f)", s.deltaHeadroomP50Ms));
+            sb.append(" / ");
+        }
+        sb.append(String.format(Locale.ROOT, "p90 %+.1f ms", s.avgHeadroomP90Ms));
+        if (!Float.isNaN(s.deltaHeadroomP90Ms)) sb.append(String.format(Locale.ROOT, " (%+.1f)", s.deltaHeadroomP90Ms));
+        sb.append(String.format(Locale.ROOT, " · Margin %.0f", s.avgMargin));
+        if (!Float.isNaN(s.deltaMargin)) sb.append(String.format(Locale.ROOT, " (%+.0f)", s.deltaMargin));
+        if (!Float.isNaN(s.avgFrameMs) || !Float.isNaN(s.avgGpuP50Ms)) {
+            sb.append("\n- Frame/GPU: ");
+            boolean needSep = false;
+            if (!Float.isNaN(s.avgFrameMs)) {
+                sb.append(String.format(Locale.ROOT, "%.1f ms", s.avgFrameMs));
+                needSep = true;
+            }
+            if (!Float.isNaN(s.avgGpuP50Ms) && !Float.isNaN(s.avgGpuP90Ms)) {
+                if (needSep) sb.append(" · ");
+                sb.append(String.format(Locale.ROOT, "GPU %.1f/%.1f ms", s.avgGpuP50Ms, s.avgGpuP90Ms));
+            }
+        }
+        if (!Float.isNaN(s.avgPowerW) || s.maxTempC > -100 || (s.latencyEnabled && !Float.isNaN(s.avgLatencyMs))) {
+            sb.append("\n- Thermals/Lat:");
+            if (!Float.isNaN(s.avgPowerW)) sb.append(String.format(Locale.ROOT, " %.1f W", s.avgPowerW));
+            if (s.maxTempC > -100) sb.append(" · Max ").append(s.maxTempC).append("°C");
+            if (s.latencyEnabled && !Float.isNaN(s.avgLatencyMs)) {
+                sb.append(String.format(Locale.ROOT, " · Lat %.1f ms", s.avgLatencyMs));
+            }
+        }
+        if (s.baseline != null) {
+            String prevTag = formatTagPair(s.baseline.appVersion, s.baseline.driverTag);
+            sb.append("\n- Baseline: vs ").append(prevTag.isEmpty() ? "previous" : prevTag);
+            if (s.pinned) sb.append(" [Pinned]");
+        }
+        return sb.toString();
+    }
+
+    public static String formatTagPair(String appVer, String drv) {
+        boolean hasApp = appVer != null && !appVer.isEmpty();
+        boolean hasDrv = drv != null && !drv.isEmpty();
+        if (hasApp && hasDrv) return appVer + " · " + drv;
+        return hasApp ? appVer : (hasDrv ? drv : "");
+    }
+
+    /** Rank combos descending by the selected metric (NaN values placed at the bottom; tie-break by activeFrames desc). */
+    public static List<ComboStats> rankCombos(Map<String, ComboStats> combos, HistoryMetric metric) {
+        List<ComboStats> list = new ArrayList<>();
+        if (combos == null || combos.isEmpty()) return list;
+        for (ComboStats c : combos.values()) if (c != null) list.add(c);
+        final HistoryMetric m = metric != null ? metric : HistoryMetric.LOCK;
+        Collections.sort(list, (a, b) -> {
+            float va = m.valueOf(a), vb = m.valueOf(b);
+            boolean na = Float.isNaN(va), nb = Float.isNaN(vb);
+            if (na != nb) return na ? 1 : -1;
+            if (!na && va != vb) return Float.compare(vb, va);
+            return Long.compare(b.activeFrames, a.activeFrames);
+        });
+        return list;
     }
 
     public float curAvgLock() { return samples > 0 ? (float) (lockSum / samples) : Float.NaN; }

@@ -64,6 +64,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private TextView tag, fps;   // the build tag (top left) and the frame rate with the other items (top right, Overlay) as views over the game, shown only while the host's present does not draw them (fpsTick)
     private Overlay stats;
     private dev.peanuts.overlay.TuningHud tuningHud;   // PEANUTS: compact 2-pill tuning HUD
+    private dev.peanuts.overlay.TuningSummaryCard summaryCard;   // PEANUTS: pause-screen session summary card
+    private View pausedOverlay;   // PEANUTS: container for pausedView + summaryCard
     private final dev.peanuts.display.RunningDisplayMode runningDisplayMode = new dev.peanuts.display.RunningDisplayMode();   // PEANUTS: running-cap platform mitigation
     private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
     private String fpsShown;   // the text the top-right view has (Overlay.key): set again only when it changes
@@ -195,15 +197,25 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         InGamePanel.attach(this, root, panel);   // PEANUTS: the game menu at the left (dev.peanuts.ingame.GameMenu) and its swipe in from the left edge
         // Paused (pause(): the in-game panel's Pause, or the screen coming back with pause-on-return on): the game is suspended until a tap, or A / Start on a gamepad.
         // Under the panel and its handle, so Stop stays reachable
+        LinearLayout pauseBox = new LinearLayout(this);
+        pauseBox.setOrientation(LinearLayout.VERTICAL);
+        pauseBox.setGravity(Gravity.CENTER);
+        pauseBox.setBackgroundColor(0x99000000);
+        pauseBox.setVisibility(View.GONE);
+        pauseBox.setOnClickListener(v -> unpause());
         pausedView = new TextView(this);
         pausedView.setText("Paused\n\nTap to continue  (A or Start on a gamepad)");
         pausedView.setTextColor(Color.WHITE);
         pausedView.setTextSize(22);
         pausedView.setGravity(Gravity.CENTER);
-        pausedView.setBackgroundColor(0x99000000);
-        pausedView.setVisibility(View.GONE);
-        pausedView.setOnClickListener(v -> unpause());
-        root.addView(pausedView, root.indexOfChild(handle), new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        pauseBox.addView(pausedView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        summaryCard = new dev.peanuts.overlay.TuningSummaryCard(this);   // PEANUTS: pause-screen session summary card
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = Math.round(16 * dp);
+        summaryCard.setVisibility(View.GONE);
+        pauseBox.addView(summaryCard, cardLp);
+        pausedOverlay = pauseBox;
+        root.addView(pauseBox, root.indexOfChild(handle), new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         panelHint(root);
         dev.peanuts.build.ShaderCapture.cover(this, root);   // PEANUTS: internal shader preparation stays behind a progress screen
         root.setOnApplyWindowInsetsListener((v, in) -> { insetOverlay(in); return in; });   // again whenever the insets change (a turn, a fold)
@@ -1882,13 +1894,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         Native.motionStop();
         if (padMotion != null) padMotion.pause();
         if (rumble != null) rumble.stopAll();
-        pausedView.setVisibility(View.VISIBLE);
+        if (summaryCard != null) {   // PEANUTS: bind active-gameplay session summary card when Tuning HUD is enabled
+            boolean showCard = tuningHud != null && dev.peanuts.overlay.Hud.tuningOn(this);   // PEANUTS
+            summaryCard.setVisibility(showCard ? View.VISIBLE : View.GONE);
+            if (showCard) summaryCard.bind(tuningHud);
+        }
+        pausedOverlay.setVisibility(View.VISIBLE);
     }
 
     private void unpause() {
         if (!paused) return;
         paused = false;
-        pausedView.setVisibility(View.GONE);
+        pausedOverlay.setVisibility(View.GONE);
         Native.lifecycle(5);
         if (resumedNow) { Native.motionStart(); if (padMotion != null) padMotion.resume(); }
     }
