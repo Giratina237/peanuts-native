@@ -195,16 +195,32 @@ public final class TuningBaseline {
         return (titleId == null || titleId.isEmpty()) ? "unknown" : titleId.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
+    public static String lastRunName(String titleId) {
+        return "last_run_" + safeTitleId(titleId) + ".json";
+    }
+
+    public static String runsName(String titleId) {
+        return "runs_" + safeTitleId(titleId) + ".jsonl";
+    }
+
+    public static String combosName(String titleId) {
+        return "combos_" + safeTitleId(titleId) + ".json";
+    }
+
+    public static String[] allNamesFor(String titleId) {
+        return new String[] { lastRunName(titleId), runsName(titleId), combosName(titleId) };
+    }
+
     public static File fileFor(File dir, String titleId) {
-        return new File(dir, "last_run_" + safeTitleId(titleId) + ".json");
+        return new File(dir, lastRunName(titleId));
     }
 
     public static File runsFileFor(File dir, String titleId) {
-        return new File(dir, "runs_" + safeTitleId(titleId) + ".jsonl");
+        return new File(dir, runsName(titleId));
     }
 
     public static File combosFileFor(File dir, String titleId) {
-        return new File(dir, "combos_" + safeTitleId(titleId) + ".json");
+        return new File(dir, combosName(titleId));
     }
 
     public static String comboKey(String appVersion, String driverTag) {
@@ -217,10 +233,25 @@ public final class TuningBaseline {
         return sdf.format(new Date());
     }
 
+    /** Load last_run_<titleid>.json from a TuningStore if present and valid; returns null otherwise. */
+    public static Record load(TuningStore store, String titleId) {
+        if (store == null) return null;
+        String text = store.readText(lastRunName(titleId), 65536);
+        return text != null ? parseJson(text) : null;
+    }
+
     /** Load last_run_<titleid>.json if present and valid; returns null otherwise. */
     public static Record load(File file) {
         String text = readText(file, 65536);
         return text != null ? parseJson(text) : null;
+    }
+
+    /** Periodic checkpoint for last_run_<titleid>.json only via TuningStore (no duplicate runs/combos logging). */
+    public boolean checkpointBaseline(TuningStore store, String titleId, String appVersion, String driverTag) {
+        if (store == null || pinned || activeFrames < MIN_SAVE_FRAMES || samples <= 0) return false;
+        Record r = new Record(curAvgLock(), curAvgHeadroomMs(), curAvgHeadroomP50Ms(), curAvgMargin(),
+                appVersion, driverTag, activeFrames, false);
+        return store.writeText(lastRunName(titleId), toJson(r));
     }
 
     /** Periodic checkpoint for last_run_<titleid>.json only (no duplicate runs/combos logging). */
@@ -237,29 +268,43 @@ public final class TuningBaseline {
     }
 
     /**
-     * Finalize a completed run on stop/exit:
+     * Finalize a completed run via TuningStore on stop/exit:
      * - Updates last_run_<titleid>.json if !pinned and activeFrames >= MIN_SAVE_FRAMES.
      * - Appends once to runs_<titleid>.jsonl and updates combos_<titleid>.json even when pinned.
      */
-    public boolean finishRun(File dir, String titleId, String appVersion, String driverTag, String ts) {
-        if (dir == null || activeFrames < MIN_SAVE_FRAMES || samples <= 0) return false;
+    public boolean finishRun(TuningStore store, String titleId, String appVersion, String driverTag, String ts) {
+        if (store == null || activeFrames < MIN_SAVE_FRAMES || samples <= 0) return false;
         boolean wrote = false;
         if (!pinned) {
-            wrote |= checkpointBaseline(fileFor(dir, titleId), appVersion, driverTag);
+            wrote |= checkpointBaseline(store, titleId, appVersion, driverTag);
         }
         if (!runLogged) {
             RunEntry entry = new RunEntry(
                     ts != null && !ts.isEmpty() ? ts : utcNowIso(),
                     appVersion, driverTag, activeFrames,
                     curAvgLock(), curAvgHeadroomP50Ms(), curAvgHeadroomMs(), curAvgMargin());
-            boolean loggedRun = appendRunLine(runsFileFor(dir, titleId), entry);
-            boolean loggedCombo = updateCombos(combosFileFor(dir, titleId), entry);
+            boolean loggedRun = appendRunLine(store, runsName(titleId), entry);
+            boolean loggedCombo = updateCombos(store, combosName(titleId), entry);
             if (loggedRun || loggedCombo) {
                 runLogged = true;
                 wrote = true;
             }
         }
         return wrote;
+    }
+
+    /** Finalize a completed run into a local directory. */
+    public boolean finishRun(File dir, String titleId, String appVersion, String driverTag, String ts) {
+        return dir != null && finishRun(new TuningStore.Local(dir), titleId, appVersion, driverTag, ts);
+    }
+
+    /** Persist only the pin toggle via TuningStore without overwriting reference metrics. */
+    public boolean savePinState(TuningStore store, String titleId) {
+        if (store == null || prev == null) return false;
+        Record updated = new Record(prev.avgLock, prev.avgHeadroomMs, prev.avgHeadroomP50Ms, prev.avgMargin,
+                prev.appVersion, prev.driverTag, prev.activeFrames, pinned);
+        prev = updated;
+        return store.writeText(lastRunName(titleId), toJson(updated));
     }
 
     /** Persist only the pin toggle onto an existing baseline file without overwriting its reference metrics. */
@@ -276,22 +321,32 @@ public final class TuningBaseline {
         return writeTextAtomic(file, toJson(r));
     }
 
-    public static boolean appendRunLine(File file, RunEntry entry) {
-        if (file == null || entry == null) return false;
-        String existing = readText(file, 4 * 1024 * 1024);
+    public static boolean appendRunLine(TuningStore store, String name, RunEntry entry) {
+        if (store == null || name == null || entry == null) return false;
+        String existing = store.readText(name, 4 * 1024 * 1024);
         String line = toJsonLine(entry) + "\n";
         String next = (existing == null || existing.isEmpty()) ? line
                 : (existing.endsWith("\n") ? existing + line : existing + "\n" + line);
-        return writeTextAtomic(file, next);
+        return store.writeText(name, next);
+    }
+
+    public static boolean appendRunLine(File file, RunEntry entry) {
+        if (file == null || entry == null) return false;
+        return appendRunLine(new TuningStore.Local(file.getParentFile()), file.getName(), entry);
+    }
+
+    public static boolean updateCombos(TuningStore store, String name, RunEntry entry) {
+        if (store == null || name == null || entry == null || entry.activeFrames <= 0) return false;
+        Map<String, ComboStats> map = loadCombos(store, name);
+        String key = comboKey(entry.appVersion, entry.driverTag);
+        ComboStats merged = mergeCombo(map.get(key), entry);
+        map.put(key, merged);
+        return writeCombos(store, name, map);
     }
 
     public static boolean updateCombos(File file, RunEntry entry) {
         if (file == null || entry == null || entry.activeFrames <= 0) return false;
-        Map<String, ComboStats> map = loadCombos(file);
-        String key = comboKey(entry.appVersion, entry.driverTag);
-        ComboStats merged = mergeCombo(map.get(key), entry);
-        map.put(key, merged);
-        return writeCombos(file, map);
+        return updateCombos(new TuningStore.Local(file.getParentFile()), file.getName(), entry);
     }
 
     public static ComboStats mergeCombo(ComboStats prev, RunEntry run) {
@@ -312,9 +367,19 @@ public final class TuningBaseline {
         return new ComboStats(run.appVersion, run.driverTag, prev.runs + 1, ft, lock, p50, p90, margin, run.ts);
     }
 
+    public static Map<String, ComboStats> loadCombos(TuningStore store, String name) {
+        String text = store != null ? store.readText(name, 1024 * 1024) : null;
+        return parseCombosJson(text);
+    }
+
     public static Map<String, ComboStats> loadCombos(File file) {
         String text = readText(file, 1024 * 1024);
         return parseCombosJson(text);
+    }
+
+    public static boolean writeCombos(TuningStore store, String name, Map<String, ComboStats> combos) {
+        if (store == null || name == null || combos == null) return false;
+        return store.writeText(name, toCombosJson(combos));
     }
 
     public static boolean writeCombos(File file, Map<String, ComboStats> combos) {

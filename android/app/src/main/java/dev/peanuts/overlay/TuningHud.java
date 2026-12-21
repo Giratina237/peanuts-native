@@ -1,5 +1,6 @@
 package dev.peanuts.overlay;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -17,8 +18,6 @@ import android.widget.TextView;
 import dev.peanuts.Bridge;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
 import java.util.Locale;
 
 /**
@@ -46,14 +45,10 @@ public final class TuningHud {
     /** Width of the transparent center spacer flanking the top-center oval menu button. */
     private static final int MENU_GAP_DP = 72;
 
-    /** Shared public persistence directory (used when writable, otherwise falls back to app-private storage). */
-    private static final String PUBLIC_TUNING_DIR = "/sdcard/Documents/PeanutsNative/tuning";
-
     private final Context ctx;
     private final String titleId;
     private final String buildTag;
-    private final File tuningDir;
-    private final File baselineFile;
+    private TuningStore store;
     private final TuningBaseline baseline;
 
     private final LinearLayout container;
@@ -61,6 +56,8 @@ public final class TuningHud {
     private final TextView rightPill;
     private final LinearLayout drawer;
     private final TextView detailText;
+    private final TextView folderText;
+    private final TextView resetFolderBtn;
     private final TextView footerText;
     private final TextView resetBtn;
     private final TextView pinBtn;
@@ -80,12 +77,11 @@ public final class TuningHud {
         this.ctx = c;
         this.titleId = titleId != null ? titleId : "";
         this.buildTag = buildTag != null ? buildTag : "";
-        this.tuningDir = resolveTuningDir(c);
-        this.baselineFile = TuningBaseline.fileFor(tuningDir, this.titleId);
-        TuningBaseline.Record loaded = TuningBaseline.load(baselineFile);
+        this.store = SafTuningStore.openStore(c);
+        TuningBaseline.Record loaded = TuningBaseline.load(store, this.titleId);
         if (loaded == null) {
             File fallback = c.getExternalFilesDir(null);
-            if (fallback != null && !fallback.equals(tuningDir)) {
+            if (fallback != null) {
                 loaded = TuningBaseline.load(TuningBaseline.fileFor(fallback, this.titleId));
             }
         }
@@ -154,7 +150,7 @@ public final class TuningHud {
         pinBtn = makeActionBtn(c, dp, "Pin Baseline");
         pinBtn.setOnClickListener(v -> {
             baseline.setPinned(!baseline.isPinned());
-            baseline.savePinState(baselineFile);
+            baseline.savePinState(store, this.titleId);
             syncPinButton(dp);
         });
         syncPinButton(dp);
@@ -166,6 +162,33 @@ public final class TuningHud {
         pinLp.leftMargin = Math.round(6 * dp);
         actions.addView(pinBtn, pinLp);
         drawer.addView(actions, actLp);
+
+        // Shared Tuning Folder row: pick SAF folder or reset to local
+        LinearLayout folderRow = new LinearLayout(c);
+        folderRow.setOrientation(LinearLayout.HORIZONTAL);
+        folderRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams fldLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fldLp.topMargin = Math.round(5 * dp);
+
+        folderText = makeActionBtn(c, dp, "Folder: " + SafTuningStore.savedLabel(c));
+        folderText.setOnClickListener(v -> {
+            if (ctx instanceof Activity) SafTuningStore.launchPicker((Activity) ctx);
+        });
+        folderRow.addView(folderText, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        resetFolderBtn = makeActionBtn(c, dp, "Reset to local");
+        resetFolderBtn.setOnClickListener(v -> {
+            SafTuningStore.clearTreeUri(ctx);
+            reloadStore();
+        });
+        LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rfLp.leftMargin = Math.round(6 * dp);
+        folderRow.addView(resetFolderBtn, rfLp);
+        drawer.addView(folderRow, fldLp);
+        syncFolderRow();
 
         // Dim footer: buildTag · driver_tag (vs prev_driver_tag)
         footerText = new TextView(c);
@@ -301,7 +324,7 @@ public final class TuningHud {
                 && now - lastAutoSaveMs >= 30_000L) {
             lastAutoSaveMs = now;
             String drv = Hud.driverName();
-            baseline.checkpointBaseline(baselineFile, buildTag, drv != null ? drv : "System");
+            baseline.checkpointBaseline(store, titleId, buildTag, drv != null ? drv : "System");
         }
 
         boolean showDeltas = baseline.hasPrevious() && baseline.samples() > 0;
@@ -398,9 +421,22 @@ public final class TuningHud {
         }
     }
 
+    /** Reload the active TuningStore after the user picks or resets the Shared Tuning Folder. */
+    public void reloadStore() {
+        this.store = SafTuningStore.openStore(ctx);
+        syncFolderRow();
+        updateFooter();
+    }
+
+    private void syncFolderRow() {
+        boolean hasSaf = SafTuningStore.savedTreeUri(ctx) != null;
+        folderText.setText("Folder: " + store.label());
+        resetFolderBtn.setVisibility(hasSaf ? View.VISIBLE : View.GONE);
+    }
+
     public void saveBaseline() {
         String drv = Hud.driverName();
-        baseline.finishRun(tuningDir, titleId, buildTag, drv != null ? drv : "System", TuningBaseline.utcNowIso());
+        baseline.finishRun(store, titleId, buildTag, drv != null ? drv : "System", TuningBaseline.utcNowIso());
     }
 
     private void updateFooter() {
@@ -422,30 +458,6 @@ public final class TuningHud {
         boolean hasDrv = drv != null && !drv.isEmpty();
         if (hasApp && hasDrv) return appVer + " · " + drv;
         return hasApp ? appVer : (hasDrv ? drv : "");
-    }
-
-    private static File resolveTuningDir(Context c) {
-        File pub = new File(PUBLIC_TUNING_DIR);
-        if (isWritableDir(pub)) return pub;
-        File ext = c.getExternalFilesDir(null);
-        if (ext != null && isWritableDir(ext)) return ext;
-        return c.getFilesDir();
-    }
-
-    private static boolean isWritableDir(File dir) {
-        if (dir == null) return false;
-        if (!dir.exists() && !dir.mkdirs()) return false;
-        if (!dir.isDirectory()) return false;
-        File probe = new File(dir, ".write_probe");
-        try (FileOutputStream out = new FileOutputStream(probe)) {
-            out.write('1');
-            out.flush();
-        } catch (IOException e) {
-            probe.delete();
-            return false;
-        }
-        probe.delete();
-        return true;
     }
 
     private static int deltaColor(float delta, float noise) {

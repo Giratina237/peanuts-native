@@ -166,6 +166,60 @@ public final class FrameStatsJvmTest {
 
             tb.resetRun();
             check(tb.samples() == 0 && tb.activeFrames() == 0 && tb.hasPrevious(), "resetRun zeroes current only");
+
+            // TuningStore routing, fallback on revoked/failing primary (simulated SAF), copyMissing, and corrupt JSON guard
+            java.io.File primaryDir = java.nio.file.Files.createTempDirectory("tuning_saf_primary_").toFile();
+            java.io.File fallbackDir = java.nio.file.Files.createTempDirectory("tuning_saf_fallback_").toFile();
+            try {
+                TuningStore.Local primary = new TuningStore.Local(primaryDir, "SharedBench");
+                TuningStore.Local fallback = new TuningStore.Local(fallbackDir, "Local (default)");
+                TuningStore.Fallback routed = new TuningStore.Fallback(primary, fallback);
+                check("SharedBench".equals(routed.label()) && !routed.fellBack(), "primary label active");
+
+                // Healthy primary routes writes to primary, not fallback
+                TuningBaseline tbSaf = new TuningBaseline(null);
+                for (int i = 0; i < 12; i++) tbSaf.addSample(99.5f, 2.2f, 7.1f, 24.0f, 60f, 1f, 800f, 70f);
+                check(tbSaf.finishRun(routed, tid, "0.2.2.3-tuning4", "xdriver_v5.1", "2026-12-21T11:00:00Z"), "routed finishRun");
+                check(primary.exists(TuningBaseline.lastRunName(tid)) && !fallback.exists(TuningBaseline.lastRunName(tid)),
+                        "healthy primary receives writes");
+                check(primary.exists(TuningBaseline.runsName(tid)) && primary.exists(TuningBaseline.combosName(tid)),
+                        "healthy primary receives runs & combos");
+
+                // copyMissing copies missing files without clobbering existing ones in target
+                fallback.writeText(TuningBaseline.lastRunName(tid), TuningBaseline.toJson(prev));
+                int copied = TuningStore.copyMissing(primary, fallback, TuningBaseline.allNamesFor(tid));
+                check(copied == 2, "copied only missing runs.jsonl and combos.json, got " + copied);
+                TuningBaseline.Record kept = TuningBaseline.load(fallback, tid);
+                check(kept != null && "xdriver_v5".equals(kept.driverTag), "existing target last_run not clobbered");
+
+                // Revoked/throwing primary store gracefully falls back to local without crashing
+                TuningStore revoked = new TuningStore() {
+                    @Override public String readText(String name, int maxBytes) { throw new SecurityException("revoked"); }
+                    @Override public boolean writeText(String name, String content) { throw new SecurityException("revoked"); }
+                    @Override public boolean exists(String name) { throw new SecurityException("revoked"); }
+                    @Override public String label() { return "RevokedSAF"; }
+                };
+                TuningStore.Fallback degraded = new TuningStore.Fallback(revoked, fallback);
+                TuningBaseline.Record fromFallback = TuningBaseline.load(degraded, tid);
+                check(degraded.fellBack() && "Local (default)".equals(degraded.label()), "fell back to local label");
+                check(fromFallback != null && "xdriver_v5".equals(fromFallback.driverTag), "read fell back cleanly");
+
+                TuningBaseline tbFallback = new TuningBaseline(fromFallback);
+                for (int i = 0; i < 12; i++) tbFallback.addSample(99.1f, 1.5f, 6.9f, 21.0f, 60f, 1f, 800f, 70f);
+                check(tbFallback.finishRun(degraded, tid, "0.2.2.3-tuning4", "xdriver_v5.1", "2026-12-21T11:05:00Z"),
+                        "write fell back cleanly on revoked SAF");
+                TuningBaseline.Record afterFallback = TuningBaseline.load(fallback, tid);
+                check(afterFallback != null && "xdriver_v5.1".equals(afterFallback.driverTag), "fallback received updated baseline");
+
+                // Corrupt/partial JSON returns null safely without throwing
+                check(TuningBaseline.parseJson("{ \"schema\": 1, \"avg_lock\": ") == null, "corrupt last_run ignored safely");
+                check(TuningBaseline.parseCombosJson("{ \"schema\": 1, \"combos\": { \"broken\": ").isEmpty(), "corrupt combos ignored safely");
+            } finally {
+                for (java.io.File f2 : primaryDir.listFiles()) f2.delete();
+                primaryDir.delete();
+                for (java.io.File f2 : fallbackDir.listFiles()) f2.delete();
+                fallbackDir.delete();
+            }
         } finally {
             for (java.io.File f2 : tmpDir.listFiles()) f2.delete();
             tmpDir.delete();

@@ -124,6 +124,7 @@ public final class HudSettings {
                 v -> p.edit().putBoolean(Hud.HIDE_FOR_STATS, v.equals("hide")).apply(), ID + 40);
         choice(c, box, "Tuning HUD", new String[] {"Off", "On"}, new String[] {"off", "on"}, () -> Hud.tuning(p) ? "on" : "off",
                 v -> p.edit().putBoolean(Hud.TUNING, "on".equals(v)).apply(), ID + 50);
+        tuningFolderRow(c, box);
         // the item switches stay in the box (their listeners write the preferences) but are shown only for Custom
         // and the throttle dot only under classic, as the pill and the table have no dot (Hud.pill, Hud.table)
         sync[0] = () -> {
@@ -208,6 +209,51 @@ public final class HudSettings {
         count[0] = val;
         box.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         return row;
+    }
+
+    /** Shared Tuning Folder row in Overlay settings: shows current folder (or Local (default)) and opens SAF picker / Reset to local. */
+    private static void tuningFolderRow(Context c, LinearLayout box) {
+        float dp = c.getResources().getDisplayMetrics().density;
+        int textColor = 0xFFFFFFFF;
+        float textPx = 14 * dp;
+        for (int i = 0; i < box.getChildCount(); i++) {
+            View v = box.getChildAt(i);
+            if (v instanceof CheckBox && String.valueOf(((CheckBox) v).getText()).startsWith(MASTER)) { textColor = ((CheckBox) v).getCurrentTextColor(); textPx = ((CheckBox) v).getTextSize(); break; }
+        }
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setClickable(true);
+        row.setFocusable(true);
+        int pv = Math.round(10 * dp);
+        row.setPadding(0, pv, 0, pv);
+        TextView name = new TextView(c), val = new TextView(c);
+        for (TextView t : new TextView[] {name, val}) { t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, textPx); t.setSingleLine(true); }
+        name.setTextColor(textColor);
+        name.setText("Shared Tuning Folder");
+        val.setTextColor(0xFFFFD54F);
+        val.setText(SafTuningStore.savedLabel(c));
+        row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(val, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        row.setOnClickListener(v -> {
+            if (!(c instanceof android.app.Activity)) return;
+            android.app.Activity act = (android.app.Activity) c;
+            if (SafTuningStore.savedTreeUri(c) == null) {
+                SafTuningStore.launchPicker(act);
+            } else {
+                new android.app.AlertDialog.Builder(act)
+                        .setTitle("Shared Tuning Folder")
+                        .setMessage("Current: " + SafTuningStore.savedLabel(c))
+                        .setPositiveButton("Pick folder", (d, w) -> SafTuningStore.launchPicker(act))
+                        .setNeutralButton("Reset to local", (d, w) -> {
+                            SafTuningStore.clearTreeUri(c);
+                            val.setText(SafTuningStore.savedLabel(c));
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        });
+        box.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     }
 
     /** The radio buttons' ids: fixed, as TouchControls.positionRows' (the panel is built again on each open; generateViewId would climb into other rows' ids) */
