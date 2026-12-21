@@ -34,6 +34,15 @@ public final class Bridge {
     public static native int paceStats(float[] out);
     /** paceStats(out), or 0 when the host does not have it or is not loaded. */
     public static int paceStatsSafe(float[] out) { try { return paceStats(out); } catch (UnsatisfiedLinkError e) { return 0; } }
+    /** Enable or disable non-blocking VK_GOOGLE_display_timing latency tracking in vka_present.c (off by default, zero overhead when off). */
+    public static native void latencyEnable(boolean on);
+    public static void latencyEnableSafe(boolean on) { try { latencyEnable(on); } catch (UnsatisfiedLinkError ignored) {} }
+    /** Record an Android input event timestamp (CLOCK_MONOTONIC) for input-to-present latency tracking; no-op when disabled. */
+    public static native void noteInput();
+    public static void noteInputSafe() { try { noteInput(); } catch (UnsatisfiedLinkError ignored) {} }
+    /** Smoothed input/frame-start to actualPresentTime latency in ms, or < 0 when unavailable/disabled. */
+    public static native float latencyMs();
+    public static float latencyMsSafe() { try { return latencyMs(); } catch (UnsatisfiedLinkError e) { return -1f; } }
     /** Where the frame-time bars sit in the overlay's top-right bitmap, in its pixels: the host paints a new bar there on every game frame (dm/peanuts/peanuts_graph.c); 0 size = none */
     public static native void graphRect(int x, int y, int w, int h);
     /** The columns the host splits that box into, 1..48 (dm/peanuts/peanuts_graph.c pn_graph_bars): the table's 48, the pill's fewer */

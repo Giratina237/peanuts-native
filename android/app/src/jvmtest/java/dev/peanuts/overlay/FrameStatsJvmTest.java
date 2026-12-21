@@ -61,6 +61,9 @@ public final class FrameStatsJvmTest {
         check(FrameStats.powerText(5.43f, false).equals(" 5.4W"), "power: unplugged");
         check(FrameStats.powerText(5.43f, true).isEmpty(), "power: hidden when charging");
         check(FrameStats.powerText(Float.NaN, false).isEmpty() && FrameStats.powerText(0f, false).isEmpty(), "power: invalid");
+        check(FrameStats.latencyText(28.44f).equals("28.4 ms"), "latency: valid ms");
+        check(FrameStats.latencyText(0f).equals("0.0 ms"), "latency: zero ms");
+        check(FrameStats.latencyText(-1f).equals("--") && FrameStats.latencyText(Float.NaN).equals("--"), "latency: unsupported/warming fallback");
         check(FrameStats.gpuText(11.24f, true, 82, 587).equals("82% 587M 11.2ms"), "gpu: full");
         check(FrameStats.gpuText(11.24f, true, -1, -1).equals("11.2 ms"), "gpu: ms only");
         check(FrameStats.gpuText(11.24f, true, -1, 0).equals("11.2 ms"), "gpu: zero clock ignored");

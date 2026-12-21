@@ -114,6 +114,11 @@ public final class FrameStats {
         return !charging && !Float.isNaN(watts) && watts > 0f ? String.format(java.util.Locale.ROOT, " %.1fW", watts) : "";
     }
 
+    /** System latency text ("XX.X ms") when valid and non-negative, else "--" */
+    public static String latencyText(float ms) {
+        return !Float.isNaN(ms) && ms >= 0f ? String.format(java.util.Locale.ROOT, "%.1f ms", ms) : "--";
+    }
+
     /** GPU row value: load % and clock (MHz) when available, plus frame time in ms when fresh; empty when nothing is readable */
     public static String gpuText(float ms, boolean fresh, int busy, int mhz) {
         StringBuilder b = new StringBuilder();

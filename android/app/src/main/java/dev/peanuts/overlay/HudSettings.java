@@ -34,6 +34,7 @@ public final class HudSettings {
             {"tag", "Build tag"},
             {"memory", "Memory: the game's and the phone's"},
             {"power", "Power draw (W)"},
+            {"latency", "System latency (input to present)"},
     };
     private static final String MASTER = "Show the overlay over the game";
 
@@ -85,7 +86,7 @@ public final class HudSettings {
         switch (preset) {
             case "minimal": return new HashSet<>(Arrays.asList(MINIMAL));
             case "normal": return new HashSet<>(Arrays.asList(NORMAL));
-            case "full": { Set<String> all = new HashSet<>(); for (String[] l : LABELS) all.add(l[0]); return all; }
+            case "full": { Set<String> all = new HashSet<>(); for (String[] l : LABELS) if (!"latency".equals(l[0])) all.add(l[0]); return all; }
             default: return null;
         }
     }
