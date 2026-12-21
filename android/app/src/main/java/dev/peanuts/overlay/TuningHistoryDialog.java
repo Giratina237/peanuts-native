@@ -57,8 +57,23 @@ public final class TuningHistoryDialog {
         return c.getSharedPreferences(Hud.PREFS, Context.MODE_MULTI_PROCESS);
     }
 
+    /** Open the OLED Tuning History dashboard for a specific game from its per-game page. */
+    public static void showForGame(Context c, String titleId, String gameName) {
+        if (c == null) return;
+        TuningStore st = SafTuningStore.openStore(c);
+        TuningBaseline.Record prev = (titleId != null && !titleId.isEmpty()) ? TuningBaseline.load(st, titleId) : null;
+        String pinKey = (prev != null && prev.pinned) ? TuningBaseline.comboKey(prev.appVersion, prev.driverTag) : "";
+        show(c, st, titleId, gameName, "", pinKey);
+    }
+
     /** Open the OLED Tuning History dashboard for a specific titleId (in-game pause / drawer). */
     public static void show(Context c, TuningStore store, String titleId,
+                            String activeComboKey, String pinnedComboKey) {
+        show(c, store, titleId, null, activeComboKey, pinnedComboKey);
+    }
+
+    /** Open the OLED Tuning History dashboard for a specific titleId and optional game name. */
+    public static void show(Context c, TuningStore store, String titleId, String gameName,
                             String activeComboKey, String pinnedComboKey) {
         if (c == null) return;
         final TuningStore st = store != null ? store : SafTuningStore.openStore(c);
@@ -115,7 +130,11 @@ public final class TuningHistoryDialog {
         subTv.setTextSize(9.5f);
         subTv.setTextColor(COL_SUB);
         subTv.setSingleLine(true);
-        subTv.setText((resolvedId != null && !resolvedId.isEmpty() ? resolvedId : "No title") + " · " + st.label());
+        String idPart = (resolvedId != null && !resolvedId.isEmpty()) ? resolvedId : "No title";
+        String subStr = (gameName != null && !gameName.isEmpty())
+                ? (idPart + " · " + gameName)
+                : (idPart + " · " + st.label());
+        subTv.setText(subStr);
         titleCol.addView(subTv);
         header.addView(titleCol, tcLp);
 

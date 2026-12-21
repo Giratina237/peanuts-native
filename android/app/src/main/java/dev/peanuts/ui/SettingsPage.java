@@ -306,13 +306,6 @@ public final class SettingsPage {
                 row.addView(k < grid.size() ? card(a, grid.get(k)) : new android.widget.Space(a), lp);
             }
         }
-        LinearLayout tuningCard = PUi.add(col, PUi.listCard(a), 14);
-        PUi.Setting tr = new PUi.Setting(a, "", "Tuning History", v -> dev.peanuts.overlay.TuningHistoryDialog.showLatest(a))
-                .value("Folder: " + dev.peanuts.overlay.SafTuningStore.savedLabel(a) + " · Compare drivers & builds")
-                .chevron(a);
-        likeUpstream(tr.view);
-        tileIcon(tr.view, "perf");
-        tuningCard.addView(tr.view);
         SettingsSections.Section dev = SettingsSections.section("developer");
         LinearLayout list = PUi.add(col, PUi.listCard(a), 14);
         PUi.Setting r = new PUi.Setting(a, "", dev.label, v -> open(v, dev.key)).value(SettingsSections.brief(dev)).chevron(a);

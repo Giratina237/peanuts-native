@@ -716,6 +716,8 @@ public final class GamePage {
         boolean upright = !wide;   // a phone: icon over name over two lines
         List<View> tiles = new ArrayList<>();
         for (String key : shown) if (!key.equals(GameAreas.ADVANCED) && !key.equals(GameAreas.ONLINE)) tiles.add(tile(a, GameAreas.area(key), got.line(key), false, upright));
+        View tuning = tuningTile(a, f, upright);   // Per-game Tuning History tile right beside Graphics/Saves
+        if (tuning != null) tiles.add(tuning);
         View local = localTile(a, f, upright);   // Peanuts Local: after the areas, for a game with local wireless
         if (local != null) tiles.add(local);
         if (shown.contains(GameAreas.ONLINE)) tiles.add(tile(a, GameAreas.area(GameAreas.ONLINE), got.line(GameAreas.ONLINE), false, upright));   // Peanuts Online beside it (SPEC 3.4)
@@ -797,6 +799,18 @@ public final class GamePage {
      * Peanuts Local's tile for a game with local wireless (PlayTogether.offered): A or a tap opens Play together. Null without local wireless, without Play
      * (a game not ready), or while its pack is read; the page lays again once the read says yes (Home's card usually read it before the page opened)
      */
+    private static final GameAreas.Area TUNING = new GameAreas.Area("tuning", "perf", "Tuning History", "Compare drivers and builds for this game");
+
+    private static View tuningTile(Activity a, Facts f, boolean upright) {
+        if (f == null || f.titleId == null || f.titleId.isEmpty()) return null;
+        dev.peanuts.overlay.TuningStore st = dev.peanuts.overlay.SafTuningStore.openStore(a);
+        int n = dev.peanuts.overlay.TuningBaseline.loadCombos(st, dev.peanuts.overlay.TuningBaseline.combosName(f.titleId)).size();
+        String line = n > 0 ? (n + (n == 1 ? " combo" : " combos") + " · " + st.label()) : ("No runs yet · " + st.label());
+        View t = tile(a, TUNING, line, false, upright);
+        t.setOnClickListener(Feel.row(v -> dev.peanuts.overlay.TuningHistoryDialog.showForGame(a, f.titleId, f.name)));
+        return t;
+    }
+
     private static View localTile(Activity a, Facts f, boolean upright) {
         localTile = null;
         if (f.play == null || f.gameDir == null || f.packDir == null) return null;
