@@ -66,6 +66,7 @@ final class Overlay {
             {"tag", "Build tag"},
             {"memory", "Memory: the game's and the phone's"},
             {"power", "Power draw (W)"},   // PEANUTS: the table's power row (dev.peanuts.overlay.Hud)
+            {"latency", "System latency (input to present)"},   // PEANUTS: optional display-timing latency row (dev.peanuts.overlay.Hud)
     };
 
     /** The master switch and, below it, one switch per item (main screen dialog, in-game settings) */
@@ -236,6 +237,7 @@ final class Overlay {
         } else if (gpu && fresh && rate[5] >= 0) {
             line(s, String.format(Locale.ROOT, "GPU %.1f ms", rate[5]));
         }
+        if (Prefs.overlayItem(ctx, "latency") && dev.peanuts.overlay.Hud.classic(ctx)) line(s, "Latency " + dev.peanuts.overlay.Hud.latencyText());   // PEANUTS: optional display-timing latency row
         if (cpu) caps(s);
         if (soc) dev.peanuts.overlay.SocTemp.append(s);   // PEANUTS: SoC temperature line (SocTemp)
         if (bat && batLevel >= 0) {

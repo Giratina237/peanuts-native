@@ -25,8 +25,8 @@ final class Prefs {
     static long bananasPopped(Context c) { return of(c).getLong("bananas_popped", 0); }
     static long addBananaPopped(Context c) { long n = bananasPopped(c) + 1; of(c).edit().putLong("bananas_popped", n).commit(); return n; }
 
-    /** One item of the overlay (Overlay.ITEMS); all on by default, shown only while the overlay is on */
-    static boolean overlayItem(Context c, String key) { return of(c).getBoolean("overlay_" + key, true); }
+    /** One item of the overlay (Overlay.ITEMS); all on by default except "latency" (off by default), shown only while the overlay is on */
+    static boolean overlayItem(Context c, String key) { return of(c).getBoolean("overlay_" + key, !"latency".equals(key)); }
     static void overlayItem(Context c, String key, boolean on) { of(c).edit().putBoolean("overlay_" + key, on).commit(); }
 
     /** The game's window size (Game resolution): DM_WINDOW_SIZE for the host (loader.c window_apply), "1920x1080" (Phone 1080p, the default), "original" (the game's own, 2880x1620 in Donkey Kong Bananza), "1280x720" (Phone 720p: less GPU time a frame), "2560x1440" (Phone 1440p: for QHD screens), "960x540" (Phone 540p: for weaker GPUs) or "848x480" (Phone 480p). DM_WINDOW_SIZE in env.txt overrides it for a run.

@@ -52,6 +52,9 @@ void pn_ft_reset(void) {
 #if defined(__ANDROID__)
 #include <jni.h>
 __attribute__((weak)) int vka_pace_snapshot(float *out, int n);
+__attribute__((weak)) void vka_latency_set_enabled(int on);
+__attribute__((weak)) void vka_latency_note_input(void);
+__attribute__((weak)) float vka_latency_ms(void);
 JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_frameTimes(JNIEnv *env, jclass cls, jfloatArray out) {
     (void)cls;
     if (!out) return 0;
@@ -72,5 +75,17 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_paceStats(JNIEnv *env, jclass cls
     int m = vka_pace_snapshot(buf, (int)n);
     if (m > 0) (*env)->SetFloatArrayRegion(env, out, 0, m, buf);
     return (jint)m;
+}
+JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_latencyEnable(JNIEnv *env, jclass cls, jboolean on) {
+    (void)env; (void)cls;
+    if (vka_latency_set_enabled) vka_latency_set_enabled(on ? 1 : 0);
+}
+JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_noteInput(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    if (vka_latency_note_input) vka_latency_note_input();
+}
+JNIEXPORT jfloat JNICALL Java_dev_peanuts_Bridge_latencyMs(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return vka_latency_ms ? vka_latency_ms() : -1.0f;
 }
 #endif

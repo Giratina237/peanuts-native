@@ -182,7 +182,24 @@ class Wiring(unittest.TestCase):
         block = block[:block.index('};')]
         labels = re.findall(r'\{"(\w+)", "([^"]*)"\}', block)
         self.assertEqual(sorted(items), sorted(labels))
-        self.assertEqual(len(items), 11)
+        self.assertEqual(len(items), 12)
+
+    def test_latency_row(self):
+        p = (NX / 'Prefs.java').read_text()
+        self.assertIn('!"latency".equals(key)', p)
+        h = (OV / 'Hud.java').read_text()
+        self.assertIn('!"latency".equals(key)', h)
+        self.assertIn('if (showLat) rows.add(row(0, "Latency", latencyText(), -1, 0));', h)
+        self.assertIn('Bridge.latencyEnableSafe(on);', h)
+        s = (OV / 'HudSettings.java').read_text()
+        self.assertIn('if (!"latency".equals(l[0])) all.add(l[0]);', s)
+        o = (NX / 'Overlay.java').read_text()
+        self.assertIn('Prefs.overlayItem(ctx, "latency") && dev.peanuts.overlay.Hud.classic(ctx)', o)
+        v = (REPO / 'dm' / 'gfx' / 'vk_android' / 'vka_present.c').read_text()
+        self.assertIn('vka_latency_set_enabled', v)
+        self.assertIn('vka_latency_note_input', v)
+        self.assertIn('vka_latency_ms', v)
+        self.assertIn('lat_on_present(pt[i].presentID, pt[i].actualPresentTime)', v)
 
     def test_prefs_file_name(self):
         p = (NX / 'Prefs.java').read_text()

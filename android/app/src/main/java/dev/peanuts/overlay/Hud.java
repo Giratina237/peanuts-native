@@ -61,12 +61,30 @@ public final class Hud {
     private static final float GIB = 1024f * 1024f * 1024f;
 
     private static volatile String driver;
+    private static volatile boolean latencyOn;
     private static final float[] frames = new float[WINDOW];
 
     @SuppressWarnings("deprecation")
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_MULTI_PROCESS); }
 
-    private static boolean item(Context c, String key) { return prefs(c).getBoolean("overlay_" + key, true); }
+    private static boolean item(Context c, String key) { return prefs(c).getBoolean("overlay_" + key, !"latency".equals(key)); }
+
+    /** Whether system latency tracking is currently active (fast volatile check for GameActivity input hooks). */
+    public static boolean latencyEnabled() { return latencyOn; }
+
+    /** Disable native latency tracking when the overlay is hidden/off. */
+    public static void disableLatency() { syncLatency(false); }
+
+    private static void syncLatency(boolean on) {
+        if (latencyOn == on) return;
+        latencyOn = on;
+        Bridge.latencyEnableSafe(on);
+    }
+
+    /** Formatted system latency ("XX.X ms" or "--" when VK_GOOGLE_display_timing is unsupported/warming). */
+    public static String latencyText() {
+        return FrameStats.latencyText(latencyOn ? Bridge.latencyMsSafe() : -1f);
+    }
 
     /**
      * The build tag's switch (GameActivity: the top-left block): the player's when they set it, else off under the pill (a new player sees the pill alone; the
@@ -90,7 +108,7 @@ public final class Hud {
     static String preset(SharedPreferences p) { return p.getString(PRESET, "pill".equals(style(p)) ? "normal" : HudSettings.DEFAULT_PRESET); }
 
     /** Whether an item of the table that Overlay.tick has no switch of its own for is on (the early return) */
-    public static boolean extra(Context c) { return item(c, "graph") || item(c, "driver") || item(c, "power") || tuning(prefs(c)); }
+    public static boolean extra(Context c) { return item(c, "graph") || item(c, "driver") || item(c, "power") || item(c, "latency") || tuning(prefs(c)); }
 
     /** The short driver name the DRV row shows, null before GameActivity set it (the second screen's stats page, dev.peanuts.ui.StatsView) */
     public static String driverName() { return driver; }
@@ -127,11 +145,13 @@ public final class Hud {
         sendCorner(p);
         int scale = p.getInt(SCALE, 100);
         String style = style(p);
-        if ("classic".equals(style)) { graphOff(); return scaled(classic, scale); }
+        if ("classic".equals(style)) { syncLatency(item(c, "latency")); graphOff(); return scaled(classic, scale); }
         if ("pill".equals(style)) return fit(c, pill(c, p, rate, fresh, level, batTemp, batLevel, charging, memTotal, memAvail, memLow), Math.round(scale * PILL_BASE));
         // the preset's rows (HudSettings.tableItems); Custom: the item switches, 1% low with the graph and the frame time with the fps as before
         java.util.Set<String> on = HudSettings.tableItems(preset(p));
         java.util.function.Predicate<String> has = k -> on != null ? on.contains(k) : item(c, "low".equals(k) ? "graph" : "frame".equals(k) ? "fps" : k);
+        boolean showLat = has.test("latency");
+        syncLatency(showLat);
         boolean fps = has.test("fps"), graph = has.test("graph"), low1 = has.test("low"), ft = has.test("frame") && fresh;
         // the frame-time window: the histogram, 1% low and the frame time's colour all take their target from its median
         int n = graph || low1 || ft || (fps && fresh) ? readFrames() : 0;
@@ -158,6 +178,7 @@ public final class Hud {
         }
         // the main cluster's clock cap (Overlay.mainCap), not its load: never coloured, as a cap is not a fault (the fps, frame and graph show when it slows the game)
         if (has.test("cpu") && !Float.isNaN(cap)) rows.add(row(0, "CPU clock", fmt("%.0f%%", cap * 100f), -1, 0));
+        if (showLat) rows.add(row(0, "Latency", latencyText(), -1, 0));
         if (has.test("soc")) {
             int t = SocTemp.celsius();
             if (t != SocZones.NONE) rows.add(row(1, "Temp", t + "°", IconSpan.TEMP, t >= SocTemp.HOT ? 2 : t >= 70 ? 1 : 0));
@@ -434,6 +455,13 @@ public final class Hud {
                 put(s, "1% low", GREY, SECONDARY_SIZE, false);
                 put(s, String.format(Locale.ROOT, "%.0f", low), secondary(FrameStats.lowLevel(low, target)), SECONDARY_SIZE, false);
             }
+        }
+        boolean showLat = has.test("latency");
+        syncLatency(showLat);
+        if (showLat) {
+            if (s.length() > 0) s.append('\u2002');
+            put(s, "Lat", GREY, SECONDARY_SIZE, false);
+            put(s, " " + latencyText(), SECONDARY, SECONDARY_SIZE, false);
         }
         // the phone's group: the temperature, the battery, RAM (the throttle is the bottom screen stats page's: its level reads red on a capped clock, not heat)
         SpannableStringBuilder d = new SpannableStringBuilder();

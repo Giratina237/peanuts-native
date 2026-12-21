@@ -867,12 +867,80 @@ static uint64_t g_pq_in, g_pq_read, g_pq_done, g_pq_fill;   // tickets: reserved
 static vkpanel g_panel; static vkgrid g_grid;
 static _Atomic uint64_t g_panel_ns, g_panel_seed;
 static _Atomic uint32_t g_grid_timed, g_grid_late, g_grid_presents;
+// PEANUTS: optional non-blocking system latency (input/frame-start to actualPresentTime via VK_GOOGLE_display_timing).
+// Strictly zero-overhead when g_lat_enabled == 0 (single relaxed atomic load).
+uint64_t vka_frame_start_ns(uint64_t f);
+uint64_t vka_frame(void);
+enum { LAT_TAG_CAP = 64, LAT_WIN = 16 };
+typedef struct { _Atomic uint32_t id; _Atomic uint64_t origin_ns; } lat_tag_t;
+static _Atomic int g_lat_enabled;
+static _Atomic uint64_t g_lat_input_ns;
+static lat_tag_t g_lat_tags[LAT_TAG_CAP];
+static uint32_t g_lat_ring[LAT_WIN];
+static int g_lat_n, g_lat_i;
+static _Atomic uint32_t g_lat_med_us;
+static _Atomic uint64_t g_lat_upd_ns;
+
+void vka_latency_set_enabled(int on) {
+    int v = on ? 1 : 0;
+    atomic_store_explicit(&g_lat_enabled, v, memory_order_relaxed);
+    if (!v) {
+        atomic_store_explicit(&g_lat_input_ns, 0, memory_order_relaxed);
+        atomic_store_explicit(&g_lat_med_us, 0, memory_order_relaxed);
+        atomic_store_explicit(&g_lat_upd_ns, 0, memory_order_release);
+    }
+}
+void vka_latency_note_input(void) {
+    if (!atomic_load_explicit(&g_lat_enabled, memory_order_relaxed)) return;
+    atomic_store_explicit(&g_lat_input_ns, now_ns(), memory_order_relaxed);
+}
+float vka_latency_ms(void) {
+    if (!atomic_load_explicit(&g_lat_enabled, memory_order_relaxed) || !V.display_timing) return -1.0f;
+    uint64_t upd = atomic_load_explicit(&g_lat_upd_ns, memory_order_acquire);
+    if (!upd) return -1.0f;
+    uint64_t now = now_ns();
+    if (now > upd && now - upd > 3000000000ull) return -1.0f;
+    uint32_t us = atomic_load_explicit(&g_lat_med_us, memory_order_relaxed);
+    return us > 0 ? (float)us / 1000.0f : -1.0f;
+}
+static void lat_tag_frame(uint64_t tk, uint64_t reserve_ns) {
+    if (!atomic_load_explicit(&g_lat_enabled, memory_order_relaxed) || !tk) return;
+    uint64_t origin = atomic_exchange_explicit(&g_lat_input_ns, 0, memory_order_relaxed);
+    if (!origin || origin > reserve_ns || reserve_ns - origin > 250000000ull) {
+        uint64_t fstart = vka_frame_start_ns(vka_frame());
+        origin = (fstart && fstart <= reserve_ns && reserve_ns - fstart <= 250000000ull) ? fstart : reserve_ns;
+    }
+    lat_tag_t *s = &g_lat_tags[tk & (LAT_TAG_CAP - 1)];
+    atomic_store_explicit(&s->origin_ns, origin, memory_order_relaxed);
+    atomic_store_explicit(&s->id, (uint32_t)tk, memory_order_release);
+}
+static void lat_on_present(uint32_t present_id, uint64_t actual_ns) {
+    if (!atomic_load_explicit(&g_lat_enabled, memory_order_relaxed) || !present_id || !actual_ns) return;
+    lat_tag_t *s = &g_lat_tags[present_id & (LAT_TAG_CAP - 1)];
+    if (atomic_load_explicit(&s->id, memory_order_acquire) != present_id) return;
+    uint64_t origin = atomic_load_explicit(&s->origin_ns, memory_order_relaxed);
+    if (!origin || actual_ns <= origin) return;
+    uint64_t dt_ns = actual_ns - origin;
+    if (dt_ns >= 500000000ull) return;
+    g_lat_ring[g_lat_i] = (uint32_t)(dt_ns / 1000ull);
+    g_lat_i = (g_lat_i + 1) % LAT_WIN;
+    if (g_lat_n < LAT_WIN) g_lat_n++;
+    uint32_t tmp[LAT_WIN];
+    for (int i = 0; i < g_lat_n; i++) tmp[i] = g_lat_ring[i];
+    for (int i = 1; i < g_lat_n; i++) { uint32_t x = tmp[i]; int j = i; while (j > 0 && tmp[j - 1] > x) { tmp[j] = tmp[j - 1]; j--; } tmp[j] = x; }
+    atomic_store_explicit(&g_lat_med_us, tmp[g_lat_n / 2], memory_order_relaxed);
+    atomic_store_explicit(&g_lat_upd_ns, now_ns(), memory_order_release);
+}
+
 static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
 static void timing_poll(void) {
     if (!V.display_timing || !g_swap || !vk.vkGetPastPresentationTimingGOOGLE) return;
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
-    for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    for (uint32_t i = 0; i < n; i++) {
+        pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+        lat_on_present(pt[i].presentID, pt[i].actualPresentTime);
+    }
     // PEANUTS: raw driver feedback, correlated by present ID with the request below and SurfaceFlinger frame history. Disabled outside diagnosis.
     if (VKA_ENV("DM_VK_PRESENT_TRACE", 0)) for (uint32_t i = 0; i < n; i++)
         VLOG("present trace shown id=%u desired=%llu actual=%llu earliest=%llu margin=%llu poll=%llu",
@@ -1263,12 +1331,14 @@ void vka_present_init(void) {
 // has handed every submission before it to the queue (vka_present_fill, the replay's thread). Without the replay worker both run at once (mtl_present)
 void vka_floor_present(uint64_t dt_ns);   // PEANUTS: actual game-frame present interval for host-DCVS floor_auto
 uint64_t vka_present_reserve(void) {
-    { static _Atomic uint64_t plast; uint64_t pn = now_ns(), p0 = atomic_exchange_explicit(&plast, pn, memory_order_relaxed); if (p0 && pn > p0) vka_floor_present(pn - p0); }   // PEANUTS: actual game-frame present interval for host-DCVS floor_auto
+    uint64_t pn = now_ns();
+    { static _Atomic uint64_t plast; uint64_t p0 = atomic_exchange_explicit(&plast, pn, memory_order_relaxed); if (p0 && pn > p0) vka_floor_present(pn - p0); }   // PEANUTS: actual game-frame present interval for host-DCVS floor_auto
     pthread_mutex_lock(&g_pmu);
     if (!g_thread_up) { uint64_t tk = ++g_pq_in; g_pq_read = g_pq_done = g_pq_fill = tk; pres_note(tk, -1); pthread_mutex_unlock(&g_pmu); return tk; }
     while (g_pq_in - g_pq_read >= PQ) pthread_cond_wait(&g_pcv, &g_pmu);
     uint64_t tk = ++g_pq_in;
     pthread_mutex_unlock(&g_pmu);
+    lat_tag_frame(tk, pn);
     return tk;
 }
 void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4], vka_img *pin) {   // PEANUTS(upstream-candidate): pin, taken on the game's thread before it can finalize the texture
