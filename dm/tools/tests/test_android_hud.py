@@ -210,11 +210,24 @@ class Wiring(unittest.TestCase):
         self.assertIn('"overlay_" + key', p)
 
 
+    def test_saf_tuning_store(self):
+        manifest = (REPO / 'android/app/src/main/AndroidManifest.xml').read_text()
+        self.assertNotIn('WRITE_EXTERNAL_STORAGE', manifest)
+        saf = (OV / 'SafTuningStore.java').read_text()
+        self.assertIn('ACTION_OPEN_DOCUMENT_TREE', saf)
+        self.assertIn('takePersistableUriPermission', saf)
+        self.assertIn('TuningStore.copyMissing', saf)
+        self.assertIn('SafTuningStore.handlePickerResult', (NX / 'MainActivity.java').read_text())
+        self.assertIn('SafTuningStore.handlePickerResult', (NX / 'GameActivity.java').read_text())
+        self.assertIn('Shared Tuning Folder', (OV / 'HudSettings.java').read_text())
+        self.assertIn('Reset to local', (OV / 'TuningHud.java').read_text())
+
+
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')
 class FrameStatsJvm(unittest.TestCase):
     def test_stats(self):
         with tempfile.TemporaryDirectory() as d:
-            c = subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', d, str(OV / 'FrameStats.java'), str(OV / 'TuningBaseline.java'), str(TEST)], capture_output=True, text=True)
+            c = subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', d, str(OV / 'FrameStats.java'), str(OV / 'TuningStore.java'), str(OV / 'TuningBaseline.java'), str(TEST)], capture_output=True, text=True)
             self.assertEqual(c.returncode, 0, c.stderr)
             r = subprocess.run(['java', '-cp', d, 'dev.peanuts.overlay.FrameStatsJvmTest'], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -224,7 +237,7 @@ class FrameStatsJvm(unittest.TestCase):
 @unittest.skipUnless(shutil.which('javac') and jar(), 'no JDK or android.jar')
 class Compiles(unittest.TestCase):
     def test_android_classes(self):
-        srcs = [OV / n for n in ('Hud.java', 'HudSettings.java', 'TuningHud.java', 'TuningBaseline.java', 'HistogramSpan.java', 'IconSpan.java', 'RowSpan.java', 'ChipSpan.java', 'PillBg.java', 'SocTemp.java', 'SocZones.java', 'FrameStats.java')] + [PEA / 'Bridge.java', PEA / 'ui/PanelPolish.java', PEA / 'ingame/Look.java']   # PEANUTS: the pill in the in-game menu's look (#1201)
+        srcs = [OV / n for n in ('Hud.java', 'HudSettings.java', 'TuningHud.java', 'TuningStore.java', 'SafTuningStore.java', 'TuningBaseline.java', 'HistogramSpan.java', 'IconSpan.java', 'RowSpan.java', 'ChipSpan.java', 'PillBg.java', 'SocTemp.java', 'SocZones.java', 'FrameStats.java')] + [PEA / 'Bridge.java', PEA / 'ui/PanelPolish.java', PEA / 'ingame/Look.java']   # PEANUTS: the pill in the in-game menu's look (#1201)
         srcs.append(PEA / 'ui/GameStats.java')   # PEANUTS: the table's power row reads watts as the bottom stats page does
         srcs.append(PEA / 'ui/DeviceStats.java')   # PEANUTS: Hud.gpuText reads kgsl load % and clock via DeviceStats
         srcs.append(PEA / 'local/RoomState.java')   # PEANUTS: Bridge.localRoomSafe parses with dev.peanuts.local.RoomState (Peanuts Local)

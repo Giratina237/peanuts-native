@@ -2077,6 +2077,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (rumble != null) rumble.route(id);
         if (padMotion != null) padMotion.attach(id);
     }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (dev.peanuts.overlay.SafTuningStore.handlePickerResult(this, request, result, data, () -> { if (tuningHud != null) tuningHud.reloadStore(); })) return;   // PEANUTS: Shared Tuning Folder SAF picker
+    }
+
     @Override public void onInputDeviceChanged(int id) { deviceAxes.remove(id); }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
