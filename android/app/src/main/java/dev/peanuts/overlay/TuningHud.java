@@ -42,7 +42,7 @@ public final class TuningHud {
     private static final int COL_RED = 0xFFF44336;      // drops / throttling / regression
 
     /** Width of the transparent center spacer flanking the top-center oval menu button. */
-    private static final int MENU_GAP_DP = 76;
+    private static final int MENU_GAP_DP = 72;
 
     private final Context ctx;
     private final String buildTag;
@@ -78,7 +78,7 @@ public final class TuningHud {
         this.baseline = new TuningBaseline(TuningBaseline.load(baselineFile));
 
         float dp = c.getResources().getDisplayMetrics().density;
-        int padH = Math.round(8 * dp);
+        int padH = Math.round(6 * dp);
         int padV = Math.round(3 * dp);
 
         container = new LinearLayout(c);
@@ -183,7 +183,7 @@ public final class TuningHud {
         tv.setSingleLine(true);
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setFontFeatureSettings("tnum");
-        tv.setTextSize(10.5f);
+        tv.setTextSize(9.5f);
         tv.setTextColor(COL_VALUE);
         tv.setPadding(padH, padV, padH, padV);
         tv.setBackground(makeCardBg(BG_PILL, BORDER, 12 * dp));
@@ -252,7 +252,9 @@ public final class TuningHud {
 
             rightSb.clear();
             put(rightSb, "HR ", COL_LABEL);
-            put(rightSb, "-- ms", COL_DIM);
+            put(rightSb, "p50 --", COL_DIM);
+            put(rightSb, " / ", COL_DIM);
+            put(rightSb, "p90 --", COL_DIM);
             put(rightSb, " · ", COL_DIM);
             put(rightSb, "M--", COL_DIM);
             rightPill.setText(rightSb);
@@ -275,9 +277,10 @@ public final class TuningHud {
         float barBreaksPf = paceBuf[13];
         float targetMs = paceBuf[14] > 0f ? paceBuf[14] : 16.667f;
 
+        float headroomP50Ms = gpuP50 >= 0f ? (targetMs - gpuP50) : Float.NaN;
         float headroomMs = gpuP90 >= 0f ? (targetMs - gpuP90) : Float.NaN;
         float margin = FrameStats.gpuMargin(gpuP50, gpuP90, targetMs);
-        lastActiveGame = baseline.addSample(lockPct, headroomMs, margin, fps, dtSec, drawsPf, rpPf);
+        lastActiveGame = baseline.addSample(lockPct, headroomMs, headroomP50Ms, margin, fps, dtSec, drawsPf, rpPf);
 
         // Periodic background checkpoint once >= 30s active so force-stop also preserves a valid run
         if (lastActiveGame && !baseline.isPinned() && baseline.activeFrames() >= TuningBaseline.MIN_SAVE_FRAMES
@@ -301,18 +304,27 @@ public final class TuningHud {
         put(leftSb, " FPS", COL_LABEL);
         leftPill.setText(leftSb);
 
-        // Right pill: HR <+headroom> ms (<Δhr>) · M<margin> (<Δm>)
+        // Right pill: HR p50 <+hr50> / p90 <+hr90> (<Δhr90>) · M<margin> (<Δm>)
         rightSb.clear();
         put(rightSb, "HR ", COL_LABEL);
+        put(rightSb, "p50 ", COL_LABEL);
+        if (!Float.isNaN(headroomP50Ms)) {
+            int hr50Col = headroomP50Ms >= 2.0f ? COL_GREEN : headroomP50Ms >= 0f ? COL_AMBER : COL_RED;
+            put(rightSb, fmt("%+.1f", headroomP50Ms), hr50Col);
+        } else {
+            put(rightSb, "--", COL_DIM);
+        }
+        put(rightSb, " / ", COL_DIM);
+        put(rightSb, "p90 ", COL_LABEL);
         if (!Float.isNaN(headroomMs)) {
             int hrCol = headroomMs >= 2.0f ? COL_GREEN : headroomMs >= 0f ? COL_AMBER : COL_RED;
-            put(rightSb, fmt("%+.1f ms", headroomMs), hrCol);
+            put(rightSb, fmt("%+.1f", headroomMs), hrCol);
             if (showDeltas) {
                 float dHr = baseline.deltaHeadroomMs();
                 put(rightSb, fmt(" (%+.1f)", dHr), deltaColor(dHr, TuningBaseline.HEADROOM_NOISE));
             }
         } else {
-            put(rightSb, "-- ms", COL_DIM);
+            put(rightSb, "--", COL_DIM);
         }
         put(rightSb, " · ", COL_DIM);
         put(rightSb, "M", COL_LABEL);
@@ -351,11 +363,18 @@ public final class TuningHud {
                     fmt("%.0f · RP %.0f · brk %.1f", drawsPf, rpPf, barBreaksPf),
                     COL_VALUE);
 
-            String runVal = baseline.samples() > 0
-                    ? fmt("avg %.1f%% · %+.1fms · M%.0f (%df)%s",
-                          baseline.curAvgLock(), baseline.curAvgHeadroomMs(), baseline.curAvgMargin(),
-                          baseline.activeFrames(), lastActiveGame ? "" : " [menu]")
-                    : "waiting for 3D gameplay…";
+            String runVal;
+            if (baseline.samples() > 0) {
+                float avgP50 = baseline.curAvgHeadroomP50Ms();
+                String hrStr = Float.isNaN(avgP50)
+                        ? fmt("p90 %+.1fms", baseline.curAvgHeadroomMs())
+                        : fmt("p50 %+.1f / p90 %+.1fms", avgP50, baseline.curAvgHeadroomMs());
+                runVal = fmt("avg %.1f%% · %s · M%.0f (%df)%s",
+                        baseline.curAvgLock(), hrStr, baseline.curAvgMargin(),
+                        baseline.activeFrames(), lastActiveGame ? "" : " [menu]");
+            } else {
+                runVal = "waiting for 3D gameplay…";
+            }
             put(detailSb, "Run     ", COL_LABEL);
             put(detailSb, runVal, lastActiveGame ? COL_VALUE : COL_DIM);
 
