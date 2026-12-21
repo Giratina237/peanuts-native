@@ -55,6 +55,11 @@ jobs:
         id: meta
         run: |
           VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ] && [ "${{ github.event_name }}" = "push" ]; then
+            case "${GITHUB_REF_NAME}" in
+              sky-perf-v*) VER="${GITHUB_REF_NAME#sky-perf-v}" ;;
+            esac
+          fi
           if [ -z "$VER" ]; then
             VER="$(tr -d '[:space:]' < peanuts/VERSION)"
           fi
