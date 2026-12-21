@@ -17,6 +17,8 @@ import android.widget.TextView;
 import dev.peanuts.Bridge;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.Locale;
 
 /**
@@ -44,8 +46,13 @@ public final class TuningHud {
     /** Width of the transparent center spacer flanking the top-center oval menu button. */
     private static final int MENU_GAP_DP = 72;
 
+    /** Shared public persistence directory (used when writable, otherwise falls back to app-private storage). */
+    private static final String PUBLIC_TUNING_DIR = "/sdcard/Documents/PeanutsNative/tuning";
+
     private final Context ctx;
+    private final String titleId;
     private final String buildTag;
+    private final File tuningDir;
     private final File baselineFile;
     private final TuningBaseline baseline;
 
@@ -71,11 +78,18 @@ public final class TuningHud {
 
     public TuningHud(Context c, FrameLayout root, View insertBelow, String titleId, String buildTag) {
         this.ctx = c;
+        this.titleId = titleId != null ? titleId : "";
         this.buildTag = buildTag != null ? buildTag : "";
-        File baseDir = c.getExternalFilesDir(null);
-        if (baseDir == null) baseDir = c.getFilesDir();
-        this.baselineFile = TuningBaseline.fileFor(baseDir, titleId);
-        this.baseline = new TuningBaseline(TuningBaseline.load(baselineFile));
+        this.tuningDir = resolveTuningDir(c);
+        this.baselineFile = TuningBaseline.fileFor(tuningDir, this.titleId);
+        TuningBaseline.Record loaded = TuningBaseline.load(baselineFile);
+        if (loaded == null) {
+            File fallback = c.getExternalFilesDir(null);
+            if (fallback != null && !fallback.equals(tuningDir)) {
+                loaded = TuningBaseline.load(TuningBaseline.fileFor(fallback, this.titleId));
+            }
+        }
+        this.baseline = new TuningBaseline(loaded);
 
         float dp = c.getResources().getDisplayMetrics().density;
         int padH = Math.round(6 * dp);
@@ -282,11 +296,12 @@ public final class TuningHud {
         float margin = FrameStats.gpuMargin(gpuP50, gpuP90, targetMs);
         lastActiveGame = baseline.addSample(lockPct, headroomMs, headroomP50Ms, margin, fps, dtSec, drawsPf, rpPf);
 
-        // Periodic background checkpoint once >= 30s active so force-stop also preserves a valid run
+        // Periodic background checkpoint for last_run_<titleid>.json so force-stop preserves baseline
         if (lastActiveGame && !baseline.isPinned() && baseline.activeFrames() >= TuningBaseline.MIN_SAVE_FRAMES
                 && now - lastAutoSaveMs >= 30_000L) {
             lastAutoSaveMs = now;
-            saveBaseline();
+            String drv = Hud.driverName();
+            baseline.checkpointBaseline(baselineFile, buildTag, drv != null ? drv : "System");
         }
 
         boolean showDeltas = baseline.hasPrevious() && baseline.samples() > 0;
@@ -385,18 +400,52 @@ public final class TuningHud {
 
     public void saveBaseline() {
         String drv = Hud.driverName();
-        baseline.saveIfEligible(baselineFile, drv != null ? drv : "System");
+        baseline.finishRun(tuningDir, titleId, buildTag, drv != null ? drv : "System", TuningBaseline.utcNowIso());
     }
 
     private void updateFooter() {
         String drv = Hud.driverName();
-        String curTag = (buildTag.isEmpty() ? "" : buildTag + " · ") + (drv != null ? drv : "System");
+        String curTag = formatTag(buildTag, drv != null ? drv : "System");
         TuningBaseline.Record prev = baseline.previous();
-        if (prev != null && !prev.driverTag.isEmpty()) {
-            footerText.setText(curTag + "  vs " + prev.driverTag);
-        } else {
-            footerText.setText(curTag);
+        if (prev != null) {
+            String prevTag = formatTag(prev.appVersion, prev.driverTag);
+            if (!prevTag.isEmpty()) {
+                footerText.setText(curTag + "  vs " + prevTag);
+                return;
+            }
         }
+        footerText.setText(curTag);
+    }
+
+    private static String formatTag(String appVer, String drv) {
+        boolean hasApp = appVer != null && !appVer.isEmpty();
+        boolean hasDrv = drv != null && !drv.isEmpty();
+        if (hasApp && hasDrv) return appVer + " · " + drv;
+        return hasApp ? appVer : (hasDrv ? drv : "");
+    }
+
+    private static File resolveTuningDir(Context c) {
+        File pub = new File(PUBLIC_TUNING_DIR);
+        if (isWritableDir(pub)) return pub;
+        File ext = c.getExternalFilesDir(null);
+        if (ext != null && isWritableDir(ext)) return ext;
+        return c.getFilesDir();
+    }
+
+    private static boolean isWritableDir(File dir) {
+        if (dir == null) return false;
+        if (!dir.exists() && !dir.mkdirs()) return false;
+        if (!dir.isDirectory()) return false;
+        File probe = new File(dir, ".write_probe");
+        try (FileOutputStream out = new FileOutputStream(probe)) {
+            out.write('1');
+            out.flush();
+        } catch (IOException e) {
+            probe.delete();
+            return false;
+        }
+        probe.delete();
+        return true;
     }
 
     private static int deltaColor(float delta, float noise) {
