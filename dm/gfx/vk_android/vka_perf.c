@@ -249,7 +249,7 @@ static void tune_tick(uint64_t now, uint64_t f, double period_s, uint64_t draws,
     } tune_bucket;
     static tune_bucket ring[TUNE_B];
     static int ring_n, ring_i;
-    static uint64_t b_t0, b_draws0, b_rp0, b_brk0, b_rec0, b_cpu0;
+    static uint64_t b_t0, b_draws0, b_rp0, b_brk0, b_rec0, b_cpu0, prev_now;
     static uint64_t cur_f, cur_drops, sampled;
     static uint32_t gpu_ring[TUNE_SAMPLES], span_ring[TUNE_SAMPLES];
     static int gpu_n, gpu_i, span_n, span_i;
@@ -262,17 +262,23 @@ static void tune_tick(uint64_t now, uint64_t f, double period_s, uint64_t draws,
     if (!b_t0 || now - b_t0 > 10000000000ull) {
         memset(ring, 0, sizeof ring);
         ring_n = ring_i = gpu_n = gpu_i = span_n = span_i = 0;
-        b_t0 = now; b_draws0 = draws; b_rp0 = rp; b_brk0 = brk; b_rec0 = rec; b_cpu0 = cpu;
+        b_t0 = prev_now = now; b_draws0 = draws; b_rp0 = rp; b_brk0 = brk; b_rec0 = rec; b_cpu0 = cpu;
         cur_f = cur_drops = 0;
         sampled = f > 10 ? f - 10 : 0;
         return;
     }
 
+    uint64_t dt_ns = (prev_now && now > prev_now) ? (now - prev_now) : 0;
+    prev_now = now;
+
     int64_t min_ns = atomic_load_explicit(&vka_period_min_ns, memory_order_relaxed);
     int base_itv = min_ns > 25000000ll ? 2 : 1;
+    uint64_t target_ns = min_ns > 0 ? (uint64_t)min_ns
+        : (period_s > 0.004 && period_s < 0.2 ? (uint64_t)(period_s * 1e9) : 16666667ull);
     int k = vkpace_interval(period_s);
     cur_f++;
-    if (k == 0 || k > base_itv) cur_drops++;
+    int late = (dt_ns > 0 && dt_ns < 1000000000ull && dt_ns > target_ns * 5 / 4);
+    if (late || k == 0 || k > base_itv) cur_drops++;
 
     if (f > 10 + 64 && f - 10 - sampled > 64) sampled = f - 10 - 64;
     for (uint64_t g = sampled + 1; f > 10 && g <= f - 10; g++) {
