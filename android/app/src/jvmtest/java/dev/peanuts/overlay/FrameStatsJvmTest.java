@@ -80,21 +80,24 @@ public final class FrameStatsJvmTest {
         check(FrameStats.thermalLevel(0, 1.05f, 0) == 2, "thermalLevel: red by headroom");
         check(FrameStats.thermalLevel(-1, Float.NaN, 1) == 1, "thermalLevel: fallback");
 
-        // TuningBaseline: active gameplay gating, cumulative avg, deltas, noise deadbands, save guard, pin lock
-        TuningBaseline.Record prev = new TuningBaseline.Record(98.6f, 0.92f, 7.15f, 17.1f, "xdriver_v5", 5979, false);
+        // TuningBaseline: schema v1, active gameplay gating, cumulative avg, deltas, noise deadbands, save guard, pin lock, runs.jsonl, combos.json
+        TuningBaseline.Record prev = new TuningBaseline.Record(98.6f, 0.92f, 7.15f, 17.1f, "0.2.2.3-tuning2", "xdriver_v5", 5979, false);
         String json = TuningBaseline.toJson(prev);
+        check(json.contains("\"schema\": 1"), "schema v1 emitted");
         TuningBaseline.Record parsed = TuningBaseline.parseJson(json);
         check(parsed != null && Math.abs(parsed.avgLock - 98.6f) < 0.02f && Math.abs(parsed.avgHeadroomMs - 0.92f) < 0.02f
                 && Math.abs(parsed.avgHeadroomP50Ms - 7.15f) < 0.02f
-                && Math.abs(parsed.avgMargin - 17.1f) < 0.2f && "xdriver_v5".equals(parsed.driverTag)
+                && Math.abs(parsed.avgMargin - 17.1f) < 0.2f && "0.2.2.3-tuning2".equals(parsed.appVersion)
+                && "xdriver_v5".equals(parsed.driverTag)
                 && parsed.activeFrames == 5979 && !parsed.pinned, "TuningBaseline JSON round-trip");
 
-        // Legacy JSON without avg_headroom_p50_ms loads safely with NaN p50
+        // Legacy JSON without avg_headroom_p50_ms / schema / app_version and with unknown keys loads safely
         TuningBaseline.Record legacy = TuningBaseline.parseJson(
-                "{\"avg_lock\": 100.0, \"avg_headroom_ms\": -1.29, \"avg_margin\": 15.5, \"driver_tag\": \"xdriver_v5_1_ab\", \"active_frames\": 10786, \"pinned\": false}");
-        check(legacy != null && Float.isNaN(legacy.avgHeadroomP50Ms) && Math.abs(legacy.avgHeadroomMs + 1.29f) < 0.02f, "legacy JSON fallback");
+                "{\"unknown_future_key\": 42, \"avg_lock\": 100.0, \"avg_headroom_ms\": -1.29, \"avg_margin\": 15.5, \"driver_tag\": \"xdriver_v5_1_ab\", \"active_frames\": 10786, \"pinned\": false}");
+        check(legacy != null && Float.isNaN(legacy.avgHeadroomP50Ms) && legacy.appVersion.isEmpty()
+                && Math.abs(legacy.avgHeadroomMs + 1.29f) < 0.02f, "legacy JSON fallback + unknown keys");
         TuningBaseline tbLegacy = new TuningBaseline(legacy);
-        check(tbLegacy.addSample(99.8f, 1.2f, 6.8f, 60f, 1f, 800f, 70f), "legacy baseline accepts p50 sample");
+        check(tbLegacy.addSample(99.8f, 1.2f, 6.8f, 25f, 60f, 1f, 800f, 70f), "legacy baseline accepts p50 sample");
         check(Float.isNaN(tbLegacy.deltaHeadroomP50Ms()) && Math.abs(tbLegacy.deltaHeadroomMs() - 2.49f) < 0.05f, "legacy p50 delta NaN, p90 delta valid");
 
         TuningBaseline tb = new TuningBaseline(parsed);
@@ -107,21 +110,62 @@ public final class FrameStatsJvmTest {
         check(TuningBaseline.classifyDelta(0.25f, TuningBaseline.LOCK_NOISE) == TuningBaseline.DELTA_GAIN, "lock gain");
         check(TuningBaseline.classifyDelta(-0.25f, TuningBaseline.HEADROOM_NOISE) == TuningBaseline.DELTA_REGRESS, "headroom regress");
         check(TuningBaseline.classifyDelta(0.9f, TuningBaseline.MARGIN_NOISE) == TuningBaseline.DELTA_NOISE, "margin noise deadband");
-        java.io.File tmp = java.io.File.createTempFile("tuning_baseline_test_", ".json");
+
+        java.io.File tmpDir = java.nio.file.Files.createTempDirectory("tuning_baseline_dir_").toFile();
+        String tid = "0100152000022000";
         try {
-            check(!tb.saveIfEligible(tmp, "xdriver_v5.1"), "under 1800 active frames must not save");
-            for (int i = 0; i < 35; i++) tb.addSample(99.6f, 3.4f, 27.4f, 60f, 1f, 800f, 70f);
-            check(tb.activeFrames() >= TuningBaseline.MIN_SAVE_FRAMES, "reached >= 1800 frames");
+            java.io.File lastFile = TuningBaseline.fileFor(tmpDir, tid);
+            java.io.File runsFile = TuningBaseline.runsFileFor(tmpDir, tid);
+            java.io.File combosFile = TuningBaseline.combosFileFor(tmpDir, tid);
+            // Seed pinned baseline
+            TuningBaseline.write(lastFile, prev);
+
+            // Throwaway run (< 600 frames) must not write anything
+            check(!tb.finishRun(tmpDir, tid, "0.2.2.3-tuning3", "xdriver_v5.1", "2026-12-21T10:00:00Z"),
+                    "under 600 active frames must not save");
+            check(!runsFile.exists() && !combosFile.exists(), "short run created no runs/combos");
+
+            // Reach >= 600 active frames (~12 s at 60 FPS)
+            for (int i = 0; i < 11; i++) tb.addSample(99.6f, 3.4f, 7.45f, 27.4f, 60f, 1f, 800f, 70f);
+            check(tb.activeFrames() >= TuningBaseline.MIN_SAVE_FRAMES, "reached >= 600 frames");
+
+            // Pinned baseline: last_run must NOT be overwritten, but runs.jsonl + combos.json MUST still record
             tb.setPinned(true);
-            check(!tb.saveIfEligible(tmp, "xdriver_v5.1"), "pinned baseline must not overwrite");
+            check(tb.finishRun(tmpDir, tid, "0.2.2.3-tuning3", "xdriver_v5.1", "2026-12-21T10:01:00Z"),
+                    "pinned run still logs runs/combos");
+            TuningBaseline.Record stillPrev = TuningBaseline.load(lastFile);
+            check(stillPrev != null && "xdriver_v5".equals(stillPrev.driverTag), "pinned baseline preserved");
+            java.util.List<String> lines = java.nio.file.Files.readAllLines(runsFile.toPath());
+            check(lines.size() == 1 && lines.get(0).contains("\"schema\":1") && lines.get(0).contains("\"0.2.2.3-tuning3\""),
+                    "runs.jsonl appended once");
+            // Calling finishRun again for the same run must NOT double-append
+            tb.finishRun(tmpDir, tid, "0.2.2.3-tuning3", "xdriver_v5.1", "2026-12-21T10:01:05Z");
+            check(java.nio.file.Files.readAllLines(runsFile.toPath()).size() == 1, "no duplicate run append on repeated stop/destroy");
+
+            // Second run with same combo (unpinned) -> frame-weighted combo average + updates last_run
+            tb.resetRun();
             tb.setPinned(false);
-            check(tb.saveIfEligible(tmp, "xdriver_v5.1"), "eligible unpinned run saves");
-            TuningBaseline.Record saved = TuningBaseline.load(tmp);
-            check(saved != null && "xdriver_v5.1".equals(saved.driverTag) && saved.activeFrames >= 1800, "saved baseline reload");
+            for (int i = 0; i < 20; i++) tb.addSample(98.0f, 1.4f, 6.45f, 17.4f, 60f, 1f, 800f, 70f);
+            check(tb.finishRun(tmpDir, tid, "0.2.2.3-tuning3", "xdriver_v5.1", "2026-12-21T10:05:00Z"),
+                    "second run saved");
+            TuningBaseline.Record updatedLast = TuningBaseline.load(lastFile);
+            check(updatedLast != null && "0.2.2.3-tuning3".equals(updatedLast.appVersion)
+                    && "xdriver_v5.1".equals(updatedLast.driverTag), "unpinned baseline updated");
+            check(java.nio.file.Files.readAllLines(runsFile.toPath()).size() == 2, "runs.jsonl has 2 lines");
+            java.util.Map<String, TuningBaseline.ComboStats> combos = TuningBaseline.loadCombos(combosFile);
+            TuningBaseline.ComboStats cs = combos.get("0.2.2.3-tuning3|xdriver_v5.1");
+            check(cs != null && cs.runs == 2 && cs.activeFrames == 720 + 1200 && "2026-12-21T10:05:00Z".equals(cs.lastTs),
+                    "combo runs & total frames");
+            float expectedLock = (99.6f * 720f + 98.0f * 1200f) / 1920f;
+            float expectedP50 = (7.45f * 720f + 6.45f * 1200f) / 1920f;
+            check(Math.abs(cs.avgLock - expectedLock) < 0.05f && Math.abs(cs.avgHeadroomP50Ms - expectedP50) < 0.05f,
+                    "combo frame-weighted averages");
+
             tb.resetRun();
             check(tb.samples() == 0 && tb.activeFrames() == 0 && tb.hasPrevious(), "resetRun zeroes current only");
         } finally {
-            tmp.delete();
+            for (java.io.File f2 : tmpDir.listFiles()) f2.delete();
+            tmpDir.delete();
         }
         System.out.println("ok");
     }
