@@ -133,6 +133,7 @@ jobs:
           NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
         run: |
           chmod +x gradlew
+          set -o pipefail
           ./gradlew apk \
             -PnxApp=peanuts \
             -PnxRelease=true \
@@ -143,7 +144,19 @@ jobs:
             -PnxPackEngine=fake \
             -PnxNextendoClientId= \
             -PnxRequireSeeds=false \
-            --no-daemon
+            --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+
+      - name: Publish failure log on error
+        if: failure() && hashFiles('/tmp/gradle.log') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tail -n 120 /tmp/gradle.log > /tmp/gradle-tail.txt
+          if gh release view vk-tbdr-ci-log >/dev/null 2>&1; then
+            gh release upload vk-tbdr-ci-log /tmp/gradle-tail.txt --clobber
+          else
+            gh release create vk-tbdr-ci-log /tmp/gradle-tail.txt --title "vk-tbdr CI failure log" --notes "Latest Gradle failure tail" --prerelease
+          fi
 
       - name: Clean up release keystore
         if: always()
