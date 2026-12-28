@@ -206,8 +206,9 @@ static void ub_flush(int from_rp_end, int rp_emitted_bar) {
         }
         last_d = dst; last_n = sz;
     }
-    vka_barrier_stages(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,   // #503 #505 #562 #563
-                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    { uint32_t post_ds = 0, post_da = 0;
+      vka_tbdr_ub_post_bar(VKA_ENV("DM_VK_TBDR_UB_BAR", 1) != 0, &post_ds, &post_da);
+      vka_barrier_stages(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, post_ds, post_da); }
 
     if (last_n) vka_rw_point(g_cb, 'u', 0, last_n, last_d);
 }
@@ -391,12 +392,12 @@ void vka_rp_end(void) {
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
     // scope pass-end barrier to the stages that actually wrote in this pass (vka_tbdr.h)
-    uint32_t src = 0, acc = 0; int narrowed = 0;
+    uint32_t src = 0, acc = 0, dst = 0, dacc = 0; int narrowed = 0;
     int emit_bar = vka_tbdr_rp_end_bar(R.c_store_mask != 0 || R.nbc > 0, (R.df || R.sf) ? 1 : 0, R.dwrote, R.swrite, UB.q.n > 0,
-                                       VKA_ENV("DM_VK_TBDR_BAR", 1) != 0, VKA_ENV("DM_VK_TBDR_UB_BAR", 1) != 0, &src, &acc, &narrowed);
+                                       VKA_ENV("DM_VK_TBDR_BAR", 1) != 0, VKA_ENV("DM_VK_TBDR_UB_BAR", 1) != 0, &src, &acc, &dst, &dacc, &narrowed);
     if (emit_bar) {
         if (narrowed) vka_tbdr_stats_ptr()->bar_narrowed++;
-        vka_barrier_stages(g_cb, src, acc, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+        vka_barrier_stages(g_cb, src, acc, dst, dacc);
     } else {
         vka_tbdr_stats_ptr()->bar_elided++;
     }

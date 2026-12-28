@@ -44,39 +44,48 @@ static void test_safety_reopen(void) {
 }
 
 static void test_rp_end_bar(void) {
-    uint32_t s = 0, a = 0; int narrowed = 0;
-    // Depth-only pass with depth written: no COLOR_ATTACHMENT_OUTPUT / COLOR_WRITE
-    assert(vka_tbdr_rp_end_bar(0, 1, 1, 0, 0, 1, 1, &s, &a, &narrowed) == 1);
+    uint32_t s = 0, a = 0, ds = 0, da = 0; int narrowed = 0;
+    // Depth-only pass with depth written: no COLOR_ATTACHMENT_OUTPUT / COLOR_WRITE in src or dst
+    assert(vka_tbdr_rp_end_bar(0, 1, 1, 0, 0, 1, 1, &s, &a, &ds, &da, &narrowed) == 1);
     assert(narrowed == 1);
-    assert((s & VKA_TBDR_STAGE_COLOR_OUT) == 0);
-    assert((a & VKA_TBDR_ACC_COLOR_WRITE) == 0);
-    assert(s == (VKA_TBDR_STAGE_EARLY_FRAG | VKA_TBDR_STAGE_LATE_FRAG));
-    assert(a == VKA_TBDR_ACC_DS_WRITE);
+    assert((s & VKA_TBDR_STAGE_COLOR_OUT) == 0 && (a & VKA_TBDR_ACC_COLOR_WRITE) == 0);
+    assert((da & (VKA_TBDR_ACC_COLOR_READ | VKA_TBDR_ACC_COLOR_WRITE)) == 0);
+    assert((da & (VKA_TBDR_ACC_DS_READ | VKA_TBDR_ACC_DS_WRITE)) == (VKA_TBDR_ACC_DS_READ | VKA_TBDR_ACC_DS_WRITE));
+    assert(s == (VKA_TBDR_STAGE_EARLY_FRAG | VKA_TBDR_STAGE_LATE_FRAG) && a == VKA_TBDR_ACC_DS_WRITE);
 
-    // Colour pass with read-only depth (!dwrote): no EARLY/LATE_FRAG or DS_WRITE
-    assert(vka_tbdr_rp_end_bar(1, 1, 0, 0, 0, 1, 1, &s, &a, &narrowed) == 1);
+    // Colour pass with read-only depth (!dwrote): no EARLY/LATE_FRAG or DS in src or dst
+    assert(vka_tbdr_rp_end_bar(1, 1, 0, 0, 0, 1, 1, &s, &a, &ds, &da, &narrowed) == 1);
     assert(narrowed == 1);
-    assert(s == VKA_TBDR_STAGE_COLOR_OUT);
-    assert(a == VKA_TBDR_ACC_COLOR_WRITE);
+    assert(s == VKA_TBDR_STAGE_COLOR_OUT && a == VKA_TBDR_ACC_COLOR_WRITE);
+    assert((da & (VKA_TBDR_ACC_DS_READ | VKA_TBDR_ACC_DS_WRITE)) == 0);
+    assert((da & (VKA_TBDR_ACC_COLOR_READ | VKA_TBDR_ACC_COLOR_WRITE)) == (VKA_TBDR_ACC_COLOR_READ | VKA_TBDR_ACC_COLOR_WRITE));
 
     // Read-only pass with no writes and no UB flush: barrier completely elided
-    assert(vka_tbdr_rp_end_bar(0, 1, 0, 0, 0, 1, 1, &s, &a, &narrowed) == 0);
-    assert(narrowed == 1);
-    assert(s == 0 && a == 0);
+    assert(vka_tbdr_rp_end_bar(0, 1, 0, 0, 0, 1, 1, &s, &a, &ds, &da, &narrowed) == 0);
+    assert(narrowed == 1 && s == 0 && a == 0);
 
     // Read-only pass with pending UB flush: emits ALL_GRAPHICS execution barrier (acc=0)
-    assert(vka_tbdr_rp_end_bar(0, 1, 0, 0, 1, 1, 1, &s, &a, &narrowed) == 1);
-    assert(s == VKA_TBDR_STAGE_ALL_GRAPHICS && a == 0);
+    assert(vka_tbdr_rp_end_bar(0, 1, 0, 0, 1, 1, 1, &s, &a, &ds, &da, &narrowed) == 1);
+    assert(s == VKA_TBDR_STAGE_ALL_GRAPHICS && a == 0 && da == VKA_TBDR_ACC_TRANSFER_WRITE);
 
     // Colour pass with pending UB flush: folds ALL_GRAPHICS into src stage, keeping only COLOR_WRITE access
-    assert(vka_tbdr_rp_end_bar(1, 1, 0, 0, 1, 1, 1, &s, &a, &narrowed) == 1);
-    assert(s == (VKA_TBDR_STAGE_COLOR_OUT | VKA_TBDR_STAGE_ALL_GRAPHICS));
-    assert(a == VKA_TBDR_ACC_COLOR_WRITE);
+    assert(vka_tbdr_rp_end_bar(1, 1, 0, 0, 1, 1, 1, &s, &a, &ds, &da, &narrowed) == 1);
+    assert(s == (VKA_TBDR_STAGE_COLOR_OUT | VKA_TBDR_STAGE_ALL_GRAPHICS) && a == VKA_TBDR_ACC_COLOR_WRITE);
+    assert((da & VKA_TBDR_ACC_TRANSFER_WRITE) != 0 && (da & VKA_TBDR_ACC_DS_WRITE) == 0);
 
-    // Toggle off (tbdr_bar=0): preserves legacy stages
-    assert(vka_tbdr_rp_end_bar(0, 1, 0, 0, 0, 0, 1, &s, &a, &narrowed) == 1);
-    assert(narrowed == 0);
+    // Toggle off (tbdr_bar=0): preserves legacy stages and MEM_READ|MEM_WRITE
+    assert(vka_tbdr_rp_end_bar(0, 1, 0, 0, 0, 0, 1, &s, &a, &ds, &da, &narrowed) == 1);
+    assert(narrowed == 0 && da == (VKA_TBDR_ACC_MEM_READ | VKA_TBDR_ACC_MEM_WRITE));
     assert((s & VKA_TBDR_STAGE_COLOR_OUT) && (s & VKA_TBDR_STAGE_EARLY_FRAG));
+}
+
+static void test_ub_post_bar(void) {
+    uint32_t ds = 0, da = 0;
+    vka_tbdr_ub_post_bar(1, &ds, &da);
+    assert((da & (VKA_TBDR_ACC_COLOR_READ | VKA_TBDR_ACC_COLOR_WRITE | VKA_TBDR_ACC_DS_READ | VKA_TBDR_ACC_DS_WRITE)) == 0);
+    assert((da & VKA_TBDR_ACC_UNIFORM_READ) && (da & VKA_TBDR_ACC_SHADER_READ) && (da & VKA_TBDR_ACC_VATTR_READ));
+    vka_tbdr_ub_post_bar(0, &ds, &da);
+    assert(ds == VKA_TBDR_STAGE_ALL_COMMANDS && da == (VKA_TBDR_ACC_MEM_READ | VKA_TBDR_ACC_MEM_WRITE));
 }
 
 static void test_ub_pre_bar(void) {
@@ -97,6 +106,7 @@ int main(void) {
     test_safety_reopen();
     test_rp_end_bar();
     test_ub_pre_bar();
+    test_ub_post_bar();
     puts("t_android_tbdr: ok");
     return 0;
 }

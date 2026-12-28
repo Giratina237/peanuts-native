@@ -6,16 +6,27 @@
 
 // Mirrored Vulkan stage / access / store-op constants (checked with _Static_assert in vka_tbdr.c)
 enum {
+    VKA_TBDR_STAGE_DRAW_IND     = 0x00000002u,   // VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
+    VKA_TBDR_STAGE_VERTEX_IN    = 0x00000004u,   // VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
     VKA_TBDR_STAGE_EARLY_FRAG   = 0x00000100u,   // VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
     VKA_TBDR_STAGE_LATE_FRAG    = 0x00000200u,   // VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
     VKA_TBDR_STAGE_COLOR_OUT    = 0x00000400u,   // VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    VKA_TBDR_STAGE_COMPUTE      = 0x00000800u,   // VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
     VKA_TBDR_STAGE_TRANSFER     = 0x00001000u,   // VK_PIPELINE_STAGE_TRANSFER_BIT
     VKA_TBDR_STAGE_ALL_GRAPHICS = 0x00008000u,   // VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT
     VKA_TBDR_STAGE_ALL_COMMANDS = 0x00010000u,   // VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
 
+    VKA_TBDR_ACC_IND_READ       = 0x00000001u,   // VK_ACCESS_INDIRECT_COMMAND_READ_BIT
+    VKA_TBDR_ACC_INDEX_READ     = 0x00000002u,   // VK_ACCESS_INDEX_READ_BIT
+    VKA_TBDR_ACC_VATTR_READ     = 0x00000004u,   // VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+    VKA_TBDR_ACC_UNIFORM_READ   = 0x00000008u,   // VK_ACCESS_UNIFORM_READ_BIT
+    VKA_TBDR_ACC_SHADER_READ    = 0x00000020u,   // VK_ACCESS_SHADER_READ_BIT
     VKA_TBDR_ACC_SHADER_WRITE   = 0x00000040u,   // VK_ACCESS_SHADER_WRITE_BIT
+    VKA_TBDR_ACC_COLOR_READ     = 0x00000080u,   // VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
     VKA_TBDR_ACC_COLOR_WRITE    = 0x00000100u,   // VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+    VKA_TBDR_ACC_DS_READ        = 0x00000200u,   // VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
     VKA_TBDR_ACC_DS_WRITE       = 0x00000400u,   // VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+    VKA_TBDR_ACC_TRANSFER_READ  = 0x00000800u,   // VK_ACCESS_TRANSFER_READ_BIT
     VKA_TBDR_ACC_TRANSFER_WRITE = 0x00001000u,   // VK_ACCESS_TRANSFER_WRITE_BIT
     VKA_TBDR_ACC_MEM_READ       = 0x00008000u,   // VK_ACCESS_MEMORY_READ_BIT
     VKA_TBDR_ACC_MEM_WRITE      = 0x00010000u,   // VK_ACCESS_MEMORY_WRITE_BIT
@@ -76,18 +87,15 @@ static inline int vka_tbdr_need_reopen(int d_store_none, int s_store_none, uint8
     return 0;
 }
 
-// Compute minimal pass-end barrier (vka_rp_end) src stage & access masks.
-// - has_color_store: 1 if at least one colour attachment was stored or a BC/Z shadow copy-back is pending
-// - has_ds: 1 if the pass had a depth or stencil attachment
-// - dwrote: 1 if the pass wrote depth or stencil (clear or draw)
-// - swrite: 1 if a draw wrote storage memory / images / raw gmem
-// - has_ub_flush: 1 if UB.q.n > 0 will be flushed right after vka_rp_end
-// - tbdr_bar: DM_VK_TBDR_BAR (default 1)
-// - tbdr_ub_bar: DM_VK_TBDR_UB_BAR (default 1)
+// Compute minimal pass-end barrier (vka_rp_end) src & dst stage/access masks.
+// Scopes both src and dst to only the CCU halves (color vs depth/stencil) actually written, avoiding spurious
+// CCU_CLEAN/CCU_INVALIDATE on the unwritten half (Turnip flushes CCU before any CCU invalidate).
 // Returns 1 if a barrier must be emitted, 0 if completely elided (no writes and no pending UB flush).
 static inline int vka_tbdr_rp_end_bar(int has_color_store, int has_ds, int dwrote, int swrite, int has_ub_flush, int tbdr_bar, int tbdr_ub_bar,
-                                      uint32_t *src_stage, uint32_t *src_acc, int *narrowed) {
+                                      uint32_t *src_stage, uint32_t *src_acc, uint32_t *dst_stage, uint32_t *dst_acc, int *narrowed) {
     uint32_t s = 0, a = 0;
+    uint32_t ds = VKA_TBDR_STAGE_ALL_COMMANDS;
+    uint32_t da = VKA_TBDR_ACC_MEM_READ | VKA_TBDR_ACC_MEM_WRITE;
     *narrowed = 0;
     if (!tbdr_bar) {
         s = VKA_TBDR_STAGE_COLOR_OUT;
@@ -95,19 +103,42 @@ static inline int vka_tbdr_rp_end_bar(int has_color_store, int has_ds, int dwrot
         if (has_ds) { s |= VKA_TBDR_STAGE_EARLY_FRAG | VKA_TBDR_STAGE_LATE_FRAG; a |= VKA_TBDR_ACC_DS_WRITE; }
         if (swrite) { s |= VKA_TBDR_STAGE_ALL_GRAPHICS; a |= VKA_TBDR_ACC_SHADER_WRITE; }
         if (has_ub_flush && tbdr_ub_bar) s |= VKA_TBDR_STAGE_ALL_GRAPHICS;
-        *src_stage = s; *src_acc = a;
+        *src_stage = s; *src_acc = a; *dst_stage = ds; *dst_acc = da;
         return 1;
     }
     if (has_color_store) { s |= VKA_TBDR_STAGE_COLOR_OUT; a |= VKA_TBDR_ACC_COLOR_WRITE; }
     if (has_ds && dwrote) { s |= VKA_TBDR_STAGE_EARLY_FRAG | VKA_TBDR_STAGE_LATE_FRAG; a |= VKA_TBDR_ACC_DS_WRITE; }
     if (swrite) { s |= VKA_TBDR_STAGE_ALL_GRAPHICS; a |= VKA_TBDR_ACC_SHADER_WRITE; }
     if (!has_color_store || (has_ds && !dwrote)) *narrowed = 1;
+    if (!swrite) {
+        // Only invalidate the CCU half that was actually written (color vs depth/stencil) plus shader/transfer readers
+        da = 0;
+        if (has_color_store) da |= VKA_TBDR_ACC_COLOR_READ | VKA_TBDR_ACC_COLOR_WRITE | VKA_TBDR_ACC_SHADER_READ | VKA_TBDR_ACC_TRANSFER_READ;
+        if (has_ds && dwrote) da |= VKA_TBDR_ACC_DS_READ | VKA_TBDR_ACC_DS_WRITE | VKA_TBDR_ACC_SHADER_READ | VKA_TBDR_ACC_TRANSFER_READ;
+        if (has_ub_flush && tbdr_ub_bar) da |= VKA_TBDR_ACC_TRANSFER_WRITE;
+    }
     if (has_ub_flush && tbdr_ub_bar) {
         // Fold WAR execution dependency (graphics UBO/VB/IB reads -> transfer write) into the pass-end barrier
         s |= VKA_TBDR_STAGE_ALL_GRAPHICS;
     }
-    *src_stage = s; *src_acc = a;
+    *src_stage = s; *src_acc = a; *dst_stage = ds; *dst_acc = da;
     return s != 0;
+}
+
+// Compute post-copy barrier for ub_flush().
+// ub_flush() only writes guest RAM buffers (never color/depth attachments), so excluding COLOR_ATTACHMENT and
+// DEPTH_STENCIL_ATTACHMENT from dst avoids spurious Turnip CCU flushes/invalidates on every deferred UB flush.
+static inline void vka_tbdr_ub_post_bar(int tbdr_ub_bar, uint32_t *dst_stage, uint32_t *dst_acc) {
+    if (!tbdr_ub_bar) {
+        *dst_stage = VKA_TBDR_STAGE_ALL_COMMANDS;
+        *dst_acc = VKA_TBDR_ACC_MEM_READ | VKA_TBDR_ACC_MEM_WRITE;
+        return;
+    }
+    *dst_stage = VKA_TBDR_STAGE_DRAW_IND | VKA_TBDR_STAGE_VERTEX_IN | VKA_TBDR_STAGE_ALL_GRAPHICS |
+                 VKA_TBDR_STAGE_COMPUTE | VKA_TBDR_STAGE_TRANSFER;
+    *dst_acc = VKA_TBDR_ACC_IND_READ | VKA_TBDR_ACC_INDEX_READ | VKA_TBDR_ACC_VATTR_READ |
+               VKA_TBDR_ACC_UNIFORM_READ | VKA_TBDR_ACC_SHADER_READ | VKA_TBDR_ACC_SHADER_WRITE |
+               VKA_TBDR_ACC_TRANSFER_READ | VKA_TBDR_ACC_TRANSFER_WRITE;
 }
 
 // Compute pre-copy barrier for ub_flush().
