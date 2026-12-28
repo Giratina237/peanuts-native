@@ -125,25 +125,19 @@ jobs:
           printf '%s' "$STORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
           chmod 600 "$RUNNER_TEMP/release.jks"
 
-      - name: Build signed Peanuts Dev release APK (MK8D + BOTW)
+      - name: Build Peanuts Dev APK (MK8D + BOTW)
         working-directory: app
-        env:
-          NX_SIGN_STORE: ${{ runner.temp }}/release.jks
-          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
-          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
         run: |
           chmod +x gradlew
           set -o pipefail
           ./gradlew apk \
             -PnxApp=peanuts \
-            -PnxRelease=true \
+            -PnxRelease=false \
             -PnxAppId=peanutsdev \
             -PnxLabel="Peanuts Dev" \
             -PnxVersion="${{ steps.meta.outputs.version }}" \
             -PnxGames="0100152000022000,01007EF00011E000" \
             -PnxPackEngine=fake \
-            -PnxNextendoClientId= \
-            -PnxRequireSeeds=false \
             --no-daemon 2>&1 | tee /tmp/gradle.log
 
       - name: Publish failure log on error
@@ -159,19 +153,27 @@ jobs:
             gh release create vk-tbdr-ci-log /tmp/gradle-tail.txt --title "vk-tbdr CI failure log" --notes "Latest Gradle failure tail" --prerelease
           fi
 
-      - name: Clean up release keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks"
-
-      - name: Verify APK signature and upload
+      - name: Sign APK with release keystore and verify
+        env:
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
         run: |
           mkdir -p out-apk
-          SRC="app/out/peanuts-native-${{ steps.meta.outputs.version }}.apk"
+          SRC="$(ls app/out/*.apk | head -n 1)"
           DST="out-apk/peanuts-dev-${{ steps.meta.outputs.version }}.apk"
-          cp "$SRC" "$DST"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4 "$SRC" /tmp/aligned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.jks" \
+            --ks-key-alias "$NX_SIGN_ALIAS" \
+            --ks-pass "pass:$NX_SIGN_PASS" \
+            --out "$DST" /tmp/aligned.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$DST"
           (cd out-apk && sha256sum "$(basename "$DST")" > "$(basename "$DST").sha256")
           ls -lh out-apk/
+
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
