@@ -144,7 +144,7 @@ jobs:
             -PnxPackEngine=fake \
             -PnxNextendoClientId= \
             -PnxRequireSeeds=false \
-            --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+            --no-daemon 2>&1 | tee /tmp/gradle.log
 
       - name: Publish failure log on error
         if: failure()
@@ -152,7 +152,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [ -s /tmp/gradle.log ] || echo "no gradle.log" > /tmp/gradle.log
-          tail -n 120 /tmp/gradle.log > /tmp/gradle-tail.txt
+          grep -v $'^\tat ' /tmp/gradle.log | tail -n 120 > /tmp/gradle-tail.txt
           if gh release view vk-tbdr-ci-log >/dev/null 2>&1; then
             gh release upload vk-tbdr-ci-log /tmp/gradle-tail.txt --clobber
           else
