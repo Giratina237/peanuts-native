@@ -147,10 +147,11 @@ jobs:
             --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
 
       - name: Publish failure log on error
-        if: failure() && hashFiles('/tmp/gradle.log') != ''
+        if: failure()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          [ -s /tmp/gradle.log ] || echo "no gradle.log" > /tmp/gradle.log
           tail -n 120 /tmp/gradle.log > /tmp/gradle-tail.txt
           if gh release view vk-tbdr-ci-log >/dev/null 2>&1; then
             gh release upload vk-tbdr-ci-log /tmp/gradle-tail.txt --clobber
