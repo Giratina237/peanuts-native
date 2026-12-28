@@ -1,0 +1,182 @@
+# Fast signed Peanuts Dev APK (arm64-v8a) CI build for TBDR / Vulkan engineering branches.
+name: vk-tbdr-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version name (defaults to VERSION + -tbdr)'
+        required: false
+        default: ''
+      tag:
+        description: 'Release tag'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'vk-tbdr-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vk-tbdr-release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-apk:
+    name: Build Signed Peanuts Dev APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and tag
+        id: meta
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ] && [ "${{ github.event_name }}" = "push" ]; then
+            case "${GITHUB_REF_NAME}" in
+              vk-tbdr-v*) VER="${GITHUB_REF_NAME#vk-tbdr-v}" ;;
+              vk-tbdr-*) VER="${GITHUB_REF_NAME#vk-tbdr-}" ;;
+            esac
+          fi
+          if [ -z "$VER" ]; then
+            VER="$(tr -d '[:space:]' < VERSION)-tbdr"
+          fi
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [ "${{ github.event_name }}" = "push" ]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="vk-tbdr-v${VER}-${{ github.run_number }}"
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building Peanuts Dev v${VER} (tag: ${TAG})"
+
+      - name: Run TBDR and barrier host unit tests
+        run: |
+          cd engine/host/tests
+          clang -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o /tmp/t_android_tbdr t_android_tbdr.c && /tmp/t_android_tbdr
+          clang -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o /tmp/t_android_gbar t_android_gbar.c && /tmp/t_android_gbar
+          clang -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o /tmp/t_android_dloop t_android_dloop.c && /tmp/t_android_dloop
+
+      - name: Install system build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake curl perl zip unzip
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Restore cached Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: vk-tbdr-gradle-v1-${{ hashFiles('app/**/*.gradle*', 'app/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            vk-tbdr-gradle-v1-
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: .github/requirements/lint.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install -r .github/requirements/lint.txt
+
+      - name: Install Android SDK components and NDK 28.2.13676358
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "cmake;3.22.1" \
+            "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\n' "$SDK" > app/local.properties
+
+      - name: Decode release keystore
+        env:
+          STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+        run: |
+          printf '%s' "$STORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          chmod 600 "$RUNNER_TEMP/release.jks"
+
+      - name: Build signed Peanuts Dev release APK (MK8D + BOTW)
+        working-directory: app
+        env:
+          NX_SIGN_STORE: ${{ runner.temp }}/release.jks
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+        run: |
+          chmod +x gradlew
+          ./gradlew apk \
+            -PnxApp=peanuts \
+            -PnxRelease=true \
+            -PnxAppId=peanutsdev \
+            -PnxLabel="Peanuts Dev" \
+            -PnxVersion="${{ steps.meta.outputs.version }}" \
+            -PnxGames="0100152000022000,01007EF00011E000" \
+            -PnxPackEngine=fake \
+            -PnxKits=remote \
+            -PnxRequireSeeds=false \
+            --no-daemon
+
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Verify APK signature and upload
+        run: |
+          mkdir -p out-apk
+          SRC="app/out/peanuts-native-${{ steps.meta.outputs.version }}.apk"
+          DST="out-apk/peanuts-dev-${{ steps.meta.outputs.version }}.apk"
+          cp "$SRC" "$DST"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$DST"
+          (cd out-apk && sha256sum "$(basename "$DST")" > "$(basename "$DST").sha256")
+          ls -lh out-apk/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: peanuts-dev-${{ steps.meta.outputs.version }}
+          path: out-apk/
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          APK="out-apk/peanuts-dev-${VER}.apk"
+          SHA="out-apk/peanuts-dev-${VER}.apk.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$SHA" --clobber
+          else
+            gh release create "$TAG" "$APK" "$SHA" \
+              --target "$GITHUB_SHA" \
+              --title "Peanuts Dev ${VER} (${TAG})" \
+              --notes "Android Vulkan TBDR and barrier narrowing test build (MK8D + BOTW)." \
+              --prerelease
+          fi

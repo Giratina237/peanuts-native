@@ -27,6 +27,9 @@ static void fbl_pass_begin(void);   // feedback loops (below, beside DY)
 #include "vka_dloop.h"   // depth feedback loop keep-pass decision
 #include "vka_oqsys.h"   // DM_VK_OQ_SYSMEM
 #include "vka_imgstore.h"   // image-store-only pass storeOp check
+#include "vka_tbdr.h"       // Android Vulkan TBDR store-op lookahead & barrier narrowing
+void vka_tbdr_scan(const vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, vka_tbdr_scan_res *out);
+vka_tbdr_stats_t *vka_tbdr_stats_ptr(void);
 #include "vka_spvpatch.h"   // VKA_VIN_CVT (vin_build)
 #include "../../host/dm_mod.h"   // the vertex hook and the viewport request a mod library may set (vka_vertex_hook, vka_vp_adjust)
 #include <math.h>
@@ -142,6 +145,7 @@ static struct {
     int on, classic; VkRect2D area; uint32_t full_w, full_h, layers, samples; int area_cut;   // classic: begun as a VkRenderPass (DM_VK_CLASSIC_RP); area_cut: area narrowed by DM_VK_RP_AREA
     uint32_t ncolor; VkFormat cf[8]; uint8_t ckind[8]; VkFormat df, sf;
     uint8_t c_load, c_dc; vka_img *catt[8];              // loaded colour targets & image-only DONT_CARE stores
+    uint8_t c_store_mask, c_ro_none, d_store_none, s_store_none;   // TBDR store-op tracking (vka_tbdr.h)
     vka_img *cim[8]; uint32_t clv[8], cl0[8], cnl_ci[8]; int nci;   // the colour attachments (DM_VK_NANSCAN); cnl_ci for subregion BC alias sync
     int bc_full; uint32_t bc_x0, bc_y0, bc_x1, bc_y1;   // union of draw write rects in this pass for BC alias sync
     p_set_rt rt; int has_rt;                             // the targets it was opened for: a later SET_RT of the same targets keeps it open
@@ -164,14 +168,19 @@ static struct {
 } UB;
 static int ub_overlaps(uint64_t addr, uint64_t size) { return vka_ub_overlaps(&UB.q, addr, size); }
 static void ub_apply(uint64_t addr, void *out, size_t size) { vka_ub_apply(&UB.q, addr, out, size); }
-static void ub_flush(void) {
+static void ub_flush(int from_rp_end, int rp_emitted_bar) {
     if (!UB.q.n) return;
     // deferred uniform updates keep several shadows (vka_ub_defer.h)
     int n = UB.q.n; vka_ub_reset(&UB.q);
     uint64_t last_d = 0, last_n = 0;
     // stage-scoped barriers and batched staging for inline uniform buffer copies
-    vka_barrier_stages(g_cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    uint32_t ps = 0, pa = 0, ds = 0, da = 0; int war_only = 0;
+    if (vka_tbdr_ub_pre_bar(from_rp_end, rp_emitted_bar, VKA_ENV("DM_VK_TBDR_UB_BAR", 1) != 0, &ps, &pa, &ds, &da, &war_only)) {
+        if (war_only) vka_tbdr_stats_ptr()->ub_pre_war++;
+        vka_barrier_stages(g_cb, ps, pa, ds, da);
+    } else {
+        vka_tbdr_stats_ptr()->ub_pre_elided++;
+    }
     vka_rw_pre(g_cb);
     uint64_t total_sz = 0; vka_span batch = {0}; int batched = 0;
     if (n > 1) {
@@ -202,7 +211,7 @@ static void ub_flush(void) {
 
     if (last_n) vka_rw_point(g_cb, 'u', 0, last_n, last_d);
 }
-void vka_ub_flush(void) { if (!R.on && UB.q.n) { vka_disp_settle(g_cb); ub_flush(); } }   // flush outside-pass deferred UBs
+void vka_ub_flush(void) { if (!R.on && UB.q.n) { vka_disp_settle(g_cb); ub_flush(0, 0); } }   // flush outside-pass deferred UBs
 static void inst_close(void);
 int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data) {
     if (!g_cb || !n || n > 65536 || !VKA_ENV("DM_VK_UB_DEFER", 1)) return 0;   // also allow outside a pass
@@ -251,7 +260,7 @@ int vka_classic_rp(void) {   // decided once, after the device is made (V.imagel
         if (on) VLOG("classic render passes (DM_VK_CLASSIC_RP)"); else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
     return on > 0;
 }
-typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear, store_dc; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil; store_dc: colour i DONT_CARE
+typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear, store_dc, store_none; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil; store_dc/store_none: same bits
 // Every shape's render pass is kept for the run (the pipelines made against it hold no reference, but each pass begun with it does until its fence): the list grows, so a
 // shape past any cap never makes a new VkRenderPass per pass (the 256-entry array this was did, and leaked one at each)
 typedef struct { rpkey k; VkRenderPass rp; } rpent;
@@ -263,14 +272,20 @@ static VkRenderPass rp_obtain(const rpkey *k) {
     VkSampleCountFlagBits sc = (VkSampleCountFlagBits)(k->samples ? k->samples : 1);
     for (uint32_t i = 0; i < k->n; i++) {
         if (k->cf[i] == VK_FORMAT_UNDEFINED) { cr[i] = (VkAttachmentReference){VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL}; continue; }
+        VkAttachmentStoreOp cso = (k->store_none >> i & 1) ? VK_ATTACHMENT_STORE_OP_NONE
+                                : (k->store_dc >> i & 1) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         at[na] = (VkAttachmentDescription){0, k->cf[i], sc, k->clear >> i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
-                                           k->store_dc >> i & 1 ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
+                                           cso,
                                            VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         cr[i] = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     if (k->ds) {
-        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
-                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
+        VkAttachmentStoreOp dso = (k->store_none >> 8 & 1) ? VK_ATTACHMENT_STORE_OP_NONE
+                                : (k->store_dc >> 8 & 1) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        VkAttachmentStoreOp sso = (k->store_none >> 9 & 1) ? VK_ATTACHMENT_STORE_OP_NONE
+                                : (k->store_dc >> 9 & 1) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, dso,
+                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, sso, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         dr = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     VkSubpassDescription sd = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, NULL, k->n, cr, NULL, k->ds ? &dr : NULL, 0, NULL};
@@ -375,12 +390,16 @@ void vka_rp_end(void) {
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    // scope pass-end barrier to the stages that wrote in this pass
-    VkPipelineStageFlags src = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkAccessFlags acc = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    if (R.df || R.sf) { src |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT; acc |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; }
-    if (R.swrite) { src |= VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT; acc |= VK_ACCESS_SHADER_WRITE_BIT; }
-    vka_barrier_stages(g_cb, src, acc, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    // scope pass-end barrier to the stages that actually wrote in this pass (vka_tbdr.h)
+    uint32_t src = 0, acc = 0; int narrowed = 0;
+    int emit_bar = vka_tbdr_rp_end_bar(R.c_store_mask != 0 || R.nbc > 0, (R.df || R.sf) ? 1 : 0, R.dwrote, R.swrite, UB.q.n > 0,
+                                       VKA_ENV("DM_VK_TBDR_BAR", 1) != 0, VKA_ENV("DM_VK_TBDR_UB_BAR", 1) != 0, &src, &acc, &narrowed);
+    if (emit_bar) {
+        if (narrowed) vka_tbdr_stats_ptr()->bar_narrowed++;
+        vka_barrier_stages(g_cb, src, acc, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    } else {
+        vka_tbdr_stats_ptr()->bar_elided++;
+    }
 
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
@@ -390,7 +409,7 @@ void vka_rp_end(void) {
         else if (R.bc_x1 > R.bc_x0 && R.bc_y1 > R.bc_y0) vka_tex_bc_sync_queue_rect(R.cim[i], R.clv[i], R.cl0[i], R.cnl_ci[i], R.bc_x0, R.bc_y0, R.bc_x1 - R.bc_x0, R.bc_y1 - R.bc_y0);
     }
 
-    ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
+    ub_flush(1, emit_bar && (src & VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT) != 0);          // inline uniform updates deferred during the pass: copied into placed guest RAM
     vka_tf_flush(g_cb);  // what the pass's draws captured by transform feedback: copied into the game's buffers (vka_tf.c)
     R.on = 0; R.dloop = 0; vka_tex_feedback(NULL, NULL, 0);   // R.dloop
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
@@ -721,6 +740,37 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
               if (atomic_fetch_add(&dc_logged, 1) < 4)
                   VLOG("image-only color attachment %d (%ux%u format %d): storeOp DONT_CARE", i, w, h, R.cf[i]);
           }
+      }
+      // TBDR pass lookahead (vka_tbdr.h): read-only attachments use STORE_OP_NONE; provably dead stores use DONT_CARE
+      int ro_ds = VKA_ENV("DM_VK_TBDR_RO_DS", 1) != 0;
+      int ro_col = VKA_ENV("DM_VK_TBDR_RO_COLOR", 1) != 0;
+      int dead_st = VKA_ENV("DM_VK_TBDR_DEAD_STORE", 1) != 0;
+      vka_tbdr_scan_res ts = {0};
+      if (ro_ds || ro_col || dead_st) vka_tbdr_scan(d, rt, has_rt, sc, has_sc, &ts);
+      int late_d = 0, late_s = 0;
+      for (int k = 0; k < nlate; k++) {
+          if (late[k]->asp & VK_IMAGE_ASPECT_DEPTH_BIT) late_d = 1;
+          if (late[k]->asp & VK_IMAGE_ASPECT_STENCIL_BIT) late_s = 1;
+      }
+      vka_tbdr_stats_t *tb = vka_tbdr_stats_ptr();
+      for (int i = 0; i < n; i++) {
+          if (!ca[i].imageView) continue;
+          int real_col = R.catt[i] != NULL;
+          int sop = vka_tbdr_color_store_op(1, ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR, late_c >> i & 1,
+                                            R.c_dc >> i & 1, ts.valid, ts.writes_c >> i & 1, ts.dead_c >> i & 1, ro_col && real_col, dead_st && real_col);
+          if (sop == VKA_TBDR_STORE_NONE) { ca[i].storeOp = VK_ATTACHMENT_STORE_OP_NONE; R.c_ro_none |= (uint8_t)(1u << i); tb->ro_color_none++; }
+          else if (sop == VKA_TBDR_STORE_DONT_CARE) { ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; if (!(R.c_dc >> i & 1)) tb->dead_store_dc++; }
+          else { R.c_store_mask |= (uint8_t)(1u << i); }
+      }
+      if (dp) {
+          int sop = vka_tbdr_ds_store_op(1, da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR, late_d, ts.valid, ts.writes_d, ts.dead_d, ro_ds, dead_st);
+          if (sop == VKA_TBDR_STORE_NONE) { da.storeOp = VK_ATTACHMENT_STORE_OP_NONE; R.d_store_none = 1; tb->ro_depth_none++; }
+          else if (sop == VKA_TBDR_STORE_DONT_CARE) { da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; tb->dead_store_dc++; }
+      }
+      if (sp) {
+          int sop = vka_tbdr_ds_store_op(1, sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR, late_s, ts.valid, ts.writes_s, ts.dead_s, ro_ds, dead_st);
+          if (sop == VKA_TBDR_STORE_NONE) { sa.storeOp = VK_ATTACHMENT_STORE_OP_NONE; R.s_store_none = 1; tb->ro_stencil_none++; }
+          else if (sop == VKA_TBDR_STORE_DONT_CARE) { sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; tb->dead_store_dc++; }
       } }
 
     { int lrz = VKA_ENV("DM_VK_LRZ_TOUCH", 0); if ((dp || sp) && lrz) vka_lrz_touch(g_cb, s_im[8], dp && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD, lrz); }   // Adreno LRZ (vka_tex.c)
@@ -745,11 +795,16 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
             if (!ca[i].imageView) { k.cf[i] = VK_FORMAT_UNDEFINED; continue; }
             k.cf[i] = R.cf[i]; if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << i;
             if (ca[i].storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.store_dc |= 1u << i;
+            else if (ca[i].storeOp == VK_ATTACHMENT_STORE_OP_NONE) k.store_none |= 1u << i;
             fk.a[na] = fb_att(s_im[i], s_lv[i], s_nl[i], R.cf[i]); views[na] = ca[i].imageView; cv[na++] = ca[i].clearValue;
         }
         if (dp || sp) {
             k.ds = R.df ? R.df : R.sf; k.d = dp != NULL; k.s = sp != NULL;
             if (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 8; if (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 9;
+            if (dp && dp->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.store_dc |= 1u << 8;
+            else if (dp && dp->storeOp == VK_ATTACHMENT_STORE_OP_NONE) k.store_none |= 1u << 8;
+            if (sp && sp->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.store_dc |= 1u << 9;
+            else if (sp && sp->storeOp == VK_ATTACHMENT_STORE_OP_NONE) k.store_none |= 1u << 9;
             fk.a[na] = fb_att(s_im[8], s_lv[8], s_nl[8], k.ds); views[na] = da.imageView;
             cv[na].depthStencil.depth = da.clearValue.depthStencil.depth; cv[na++].depthStencil.stencil = sa.clearValue.depthStencil.stencil;
         }
@@ -868,7 +923,8 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
         return 1;
     }
     int ci = c->ci; uint32_t nl = c->nl; VkRect2D rc = c->rc;
-    if (ci >= 0 ? ci >= 8 || !R.cf[ci] || (R.c_dc >> ci & 1) || R.cnl[ci] != nl || nl != R.layers : ((c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) && !R.df) || ((c->asp & VK_IMAGE_ASPECT_STENCIL_BIT) && !R.sf) || R.dnl != nl || nl != R.layers) return 0;   // R.c_dc
+    if (ci >= 0 ? ci >= 8 || !R.cf[ci] || (R.c_dc >> ci & 1) || !(R.c_store_mask >> ci & 1) || R.cnl[ci] != nl || nl != R.layers
+                : ((c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) && (!R.df || R.d_store_none)) || ((c->asp & VK_IMAGE_ASPECT_STENCIL_BIT) && (!R.sf || R.s_store_none)) || R.dnl != nl || nl != R.layers) return 0;   // R.c_dc / TBDR STORE_OP_NONE
     if ((uint32_t)rc.offset.x + rc.extent.width > R.area.extent.width || (uint32_t)rc.offset.y + rc.extent.height > R.area.extent.height) return 0;
     VkClearAttachment ca = {c->asp, ci >= 0 ? (uint32_t)ci : 0, c->in}; VkClearRect cr = {rc, 0, nl};
     vka_oq_pass_end();   // a clear adds no samples on NVN: outside any occlusion query (the next draw begins another)
@@ -3165,6 +3221,18 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
     if (R.on && UB.q.n && ub_hazard(d, sh, mesh, dw, di, mdi_n, mdi_st)) vka_rp_end();   // bounded draw ranges
     // reuse the attachment comparison and depth scan if the pass stays open
     int same_targets = R.on && rt_same(rt, has_rt, &R.rt, R.has_rt);
+    if (same_targets && (R.d_store_none || R.s_store_none || R.c_ro_none)) {
+        uint8_t cw = 0;
+        if (!d->rast_discard && R.c_ro_none) {
+            for (uint32_t i = 0; i < R.ncolor && i < 8; i++) if ((d->chmask.mask >> (4 * i)) & 0xfu) cw |= (uint8_t)(1u << i);
+        }
+        int dw_s = !d->rast_discard && R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1]);
+        if (vka_tbdr_need_reopen(R.d_store_none, R.s_store_none, R.c_ro_none, depth_writes_d(d), dw_s, cw)) {
+            vka_tbdr_stats_ptr()->safety_reopens++;
+            vka_rp_end();
+            same_targets = 0;
+        }
+    }
     uint64_t depth_checked_pass = UINT64_MAX;
     if (same_targets && (R.df || R.sf)) {
         int ds = 0;
