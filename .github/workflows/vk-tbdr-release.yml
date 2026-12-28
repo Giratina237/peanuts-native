@@ -98,8 +98,11 @@ jobs:
           cache: pip
           cache-dependency-path: .github/requirements/lint.txt
 
-      - name: Install Python dependencies
-        run: python -m pip install -r .github/requirements/lint.txt
+      - name: Install Python dependencies and Rust Android target
+        run: |
+          python -m pip install -r .github/requirements/lint.txt
+          rustup target add aarch64-linux-android
+          if [ -f scripts/tables.py ]; then python scripts/tables.py get; fi
 
       - name: Install Android SDK components and NDK 28.2.13676358
         run: |
@@ -138,7 +141,7 @@ jobs:
             -PnxVersion="${{ steps.meta.outputs.version }}" \
             -PnxGames="0100152000022000,01007EF00011E000" \
             -PnxPackEngine=fake \
-            -PnxKits=remote \
+            -PnxNextendoClientId= \
             -PnxRequireSeeds=false \
             --no-daemon
 
