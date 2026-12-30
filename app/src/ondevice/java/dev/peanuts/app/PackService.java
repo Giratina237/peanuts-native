@@ -1414,6 +1414,9 @@ public final class PackService extends Service {
         // the split reads only the files the profile's shader_map.tsv names when the dump's build is the profile's, and keeps that result only when its tables are the
         // profile's; otherwise it scans every file (peanuts-docs/development/android/SHADERS.md, Targeted split)
         PackEngine.setenv("DM_SPLIT_TARGETED", "1");
+        File diffDir = new File(savedSplitDir(j), "diff");
+        diffDir.mkdirs();
+        PackEngine.setenv("DM_SPLIT_DIFF_DIR", diffDir.getPath());
         // an Unreal game's shader code archives are decoded by the split itself (ue_ondevice.py; the Mac's NSP script did it before the split): into the app's own storage,
         // Oodle-compressed shaders by the game's own decoder in this title's host library, loaded by a worker process (the probe on the Thor: Octopath Traveler 0, main+0x4f77e10)
         PackEngine.setenv("DM_UE_DECODE", j.ueShaders(this).getPath());
@@ -1890,6 +1893,34 @@ public final class PackService extends Service {
     }
 
     /** null when the split found the shaders the profile lists, else what to do. The library uses the profile's rows to read the split's package. */
+    private static File savedSplitDir(Job j) {
+        File dl = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+        return new File(new File(dl, "peanuts-saved-split"), j.titleId());
+    }
+
+    private static void copyIfFile(File src, File dst) {
+        if (src == null || !src.isFile()) return;
+        try {
+            File p = dst.getParentFile();
+            if (p != null) p.mkdirs();
+            Files.copy(src.toPath(), dst.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "saveSplit copy " + src + " -> " + dst + ": " + e.getMessage());
+        }
+    }
+
+    private void saveSplitForDebug(Job j, File split) {
+        File[] dests = new File[] { savedSplitDir(j), new File(j.dir().getParentFile(), "saved-split") };
+        String[] names = new String[] { "shader_map.tsv", "shader_facts.tsv", "shader_pairs.tsv", "pso_pairs.tsv" };
+        File profileMap = new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv");
+        File splitLog = new File(new File(j.dir(), "logs"), "split.log");
+        for (File dst : dests) {
+            for (String name : names) copyIfFile(new File(split, name), new File(dst, name));
+            copyIfFile(profileMap, new File(dst, "profile.shader_map.tsv"));
+            copyIfFile(splitLog, new File(dst, "split.log"));
+        }
+    }
+
     private String splitMatchesProfile(Job j, File split) {
         if (engine.simulated()) return null;
         File have = new File(split, "shader_map.tsv");
@@ -1919,12 +1950,8 @@ public final class PackService extends Service {
             return why;
         }
         Lack lack = lack(j, have);   // what the split lacks and whether the dump has those files, read before the split's tables go
-        try {
-            Outputs.delete(split);   // a Retry splits again, from the start
-        } catch (IOException e) {
-            Log.w(TAG, "split: " + e.getMessage());   // its step is pending: the next run's Outputs.begin tries again
-        }
-        Job.deleteTree(j.splitScan(this));
+        saveSplitForDebug(j, split);
+        // Keep split/ intact on failure so shader_map.tsv is preserved for inspection.
         j.stepState("split", "pending");
         String log = "Log: " + new File(new File(j.dir(), "logs"), "split.log");
         String unread = splitUnread(j);   // the files the split left out, before anything says the dump lacks shaders

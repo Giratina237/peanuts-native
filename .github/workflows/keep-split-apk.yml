@@ -1,0 +1,181 @@
+name: Build Peanuts KeepSplit APK (core-0.1.7)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [core-0.1.7-keep-split]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: keep-split-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-apk:
+    name: Build Peanuts KeepSplit APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install system build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake curl perl zip unzip
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            crates/target
+          key: ${{ runner.os }}-cargo-keepsplit-${{ hashFiles('crates/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-keepsplit-
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-keepsplit-${{ hashFiles('app/**/*.gradle*', 'app/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-keepsplit-
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust Android target, cbindgen, and Python deps
+        run: |
+          rustup target add aarch64-linux-android
+          if ! command -v cbindgen >/dev/null 2>&1; then
+            cargo install --locked cbindgen
+          fi
+          python -m pip install capstone lz4
+          if [ -f scripts/tables.py ]; then
+            python3 scripts/tables.py get --only 0100152000022000 --from https://github.com/davdxpx/peanuts-native.git || true
+          fi
+
+      - name: Extract native pack stage from core-0.1.7 APK
+        run: |
+          STAGE="$RUNNER_TEMP/pack-stage"
+          mkdir -p "$STAGE/lib" "$STAGE/python"
+          curl -sSfL -o "$RUNNER_TEMP/core-0.1.7.apk" \
+            "https://github.com/davdxpx/peanuts-native/releases/download/core-0.1.7/peanuts-native-core-0.1.7.apk"
+          unzip -j -o "$RUNNER_TEMP/core-0.1.7.apk" \
+            "lib/arm64-v8a/libpython3.14.so" \
+            "lib/arm64-v8a/libnxpack.so" \
+            "lib/arm64-v8a/libzbicdec.so" \
+            "lib/arm64-v8a/libcra.so" \
+            "lib/arm64-v8a/libdmsh_xlate.so" \
+            "lib/arm64-v8a/libSPIRV-Tools-shared.so" \
+            "lib/arm64-v8a/libdmsh_rwspin.so" \
+            "lib/arm64-v8a/libunoodle.so" \
+            -d "$STAGE/lib"
+          unzip -p "$RUNNER_TEMP/core-0.1.7.apk" "assets/pack/python.zip" > "$RUNNER_TEMP/python.zip"
+          unzip -q -o "$RUNNER_TEMP/python.zip" -d "$STAGE/python"
+          rm -f "$RUNNER_TEMP/core-0.1.7.apk" "$RUNNER_TEMP/python.zip"
+          echo "NX_PACK_STAGE=$STAGE" >> "$GITHUB_ENV"
+          ls -la "$STAGE/lib"
+
+      - name: Install Android SDK components and NDK 28.2.13676358
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" \
+            "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\n' "$SDK" > app/local.properties
+
+      - name: Build Peanuts KeepSplit APK (native packer)
+        working-directory: app
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon apk \
+            -PnxApp=peanuts \
+            -PnxRelease=false \
+            -PnxAppId=keepsplit \
+            -PnxLabel="Peanuts KeepSplit" \
+            -PnxVersion="0.3.0.7-core.1.7-keepsplit" \
+            -PnxVersionCode=300008 \
+            -PnxGames="0100152000022000" \
+            -PnxPackEngine=native \
+            -PnxPackStage="$NX_PACK_STAGE"
+
+      - name: Sign and package APK
+        env:
+          STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+        run: |
+          mkdir -p out-apk
+          SRC="$(ls app/out/*.apk | head -n 1)"
+          DST="out-apk/peanuts-keepsplit-core-0.1.7.apk"
+          if [ -n "$STORE_B64" ] && [ -n "$NX_SIGN_ALIAS" ] && [ -n "$NX_SIGN_PASS" ]; then
+            printf '%s' "$STORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            chmod 600 "$RUNNER_TEMP/release.jks"
+            "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -p 4 "$SRC" /tmp/aligned.apk
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+              --ks "$RUNNER_TEMP/release.jks" \
+              --ks-key-alias "$NX_SIGN_ALIAS" \
+              --ks-pass "pass:$NX_SIGN_PASS" \
+              --out "$DST" /tmp/aligned.apk
+            rm -f "$RUNNER_TEMP/release.jks" /tmp/aligned.apk
+          else
+            cp "$SRC" "$DST"
+          fi
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$DST"
+          (cd out-apk && sha256sum "$(basename "$DST")" > SHA256SUMS.txt)
+          ls -lh out-apk/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: peanuts-keepsplit-core-0.1.7
+          path: out-apk/*
+          retention-days: 14
+
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="core-0.1.7-keepsplit"
+          NOTES="Debug build of core-0.1.7 (e56428b22a54) that keeps split files on failure instead of deleting them, and saves targeted/profile shader_map.tsv diffs to Download/peanuts-saved-split/<titleId>/."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out-apk/* --clobber
+          else
+            gh release create "$TAG" out-apk/* \
+              --target "$GITHUB_SHA" \
+              --title "Peanuts KeepSplit (core-0.1.7)" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
