@@ -75,7 +75,7 @@ jobs:
           if ! command -v cbindgen >/dev/null 2>&1; then
             cargo install --locked cbindgen
           fi
-          python -m pip install capstone lz4
+          python -m pip install -r .github/requirements/lint.txt
           if [ -f scripts/tables.py ]; then
             python3 scripts/tables.py get --only 0100152000022000 --from https://github.com/davdxpx/peanuts-native.git || true
           fi
@@ -120,6 +120,7 @@ jobs:
         working-directory: app
         run: |
           chmod +x gradlew
+          set -o pipefail
           ./gradlew --no-daemon apk \
             -PnxApp=peanuts \
             -PnxRelease=false \
@@ -129,7 +130,20 @@ jobs:
             -PnxVersionCode=300008 \
             -PnxGames="0100152000022000" \
             -PnxPackEngine=native \
-            -PnxPackStage="$NX_PACK_STAGE"
+            -PnxPackStage="$NX_PACK_STAGE" 2>&1 | tee /tmp/gradle.log
+
+      - name: Publish failure log on error
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -s /tmp/gradle.log ] || echo "no gradle.log" > /tmp/gradle.log
+          grep -v $'^\tat ' /tmp/gradle.log | tail -n 150 > /tmp/gradle-tail.txt
+          if gh release view core-0.1.7-keepsplit-ci-log >/dev/null 2>&1; then
+            gh release upload core-0.1.7-keepsplit-ci-log /tmp/gradle-tail.txt --clobber
+          else
+            gh release create core-0.1.7-keepsplit-ci-log /tmp/gradle-tail.txt --title "core-0.1.7-keepsplit CI failure log" --notes "Latest Gradle failure tail" --prerelease
+          fi
 
       - name: Sign and package APK
         env:
