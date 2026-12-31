@@ -41,10 +41,16 @@ final class Rumble {
     private final Context context;
     private final Map<Integer, Float> gain = new HashMap<>();   // each player's controller's strength (the Controllers page), under this
 
+    @SuppressWarnings("deprecation")   // VIBRATOR_SERVICE below API 31
     Rumble(Context c) {
         context = c.getApplicationContext();
-        VibratorManager vm = c.getSystemService(VibratorManager.class);
-        Vibrator v = vm != null ? vm.getDefaultVibrator() : null;
+        Vibrator v;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            VibratorManager vm = c.getSystemService(VibratorManager.class);
+            v = vm != null ? vm.getDefaultVibrator() : null;
+        } else {
+            v = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
+        }
         phone = v != null && v.hasVibrator() ? v : null;
     }
 
@@ -57,16 +63,26 @@ final class Rumble {
     }
 
     /** A controller has a player (after its first key, or when connected): its own vibrator, else the phone's (player 1 only, never dual-vibrating phone + controller) */
+    @SuppressWarnings("deprecation")   // InputDevice.getVibrator below API 31
     void route(int device) {
         int p = Native.devicePlayer(device);
         InputDevice d = InputDevice.getDevice(device);
         if (p < 0 || d == null) return;
-        VibratorManager vm = d.getVibratorManager();
-        int[] ids = vm.getVibratorIds();
-        Vibrator v = ids.length > 0 ? vm.getDefaultVibrator() : (p == 0 ? phone : null);
+        boolean own;
+        Vibrator v;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            VibratorManager vm = d.getVibratorManager();
+            int[] ids = vm.getVibratorIds();
+            own = ids.length > 0;
+            v = own ? vm.getDefaultVibrator() : (p == 0 ? phone : null);
+        } else {
+            Vibrator dv = d.getVibrator();
+            own = dv != null && dv.hasVibrator();
+            v = own ? dv : (p == 0 ? phone : null);
+        }
         float g = dev.peanuts.controllers.PadSetup.RUMBLE[dev.peanuts.controllers.PadPrefs.get(context, d).rumble];
         synchronized (this) { gain.put(p, g); }
-        if (set(p, v)) Native.note("rumble: player " + (p + 1) + " (" + d.getName() + ") on " + (v == null ? "no vibrator" : ids.length > 0 ? "the controller's vibrator" : "the phone's vibrator"));
+        if (set(p, v)) Native.note("rumble: player " + (p + 1) + " (" + d.getName() + ") on " + (v == null ? "no vibrator" : own ? "the controller's vibrator" : "the phone's vibrator"));
     }
 
     /** The host moved controllers to other players (GameActivity.padPlayers, Native.deviceFirst): every route is made again from the devices' players now */

@@ -1,0 +1,283 @@
+# Signed Peanuts Native Android 11 (minSdk 30) APK CI build + lint & API-30 symbol verification.
+name: android11-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version name (defaults to VERSION + -a11)'
+        required: false
+        default: ''
+      tag:
+        description: 'Release tag'
+        required: false
+        default: ''
+      games:
+        description: 'Comma-separated title IDs (empty = all supported games)'
+        required: false
+        default: ''
+      pack_engine:
+        description: 'On-device packer engine (native or fake)'
+        required: false
+        default: 'native'
+        type: choice
+        options:
+          - native
+          - fake
+  push:
+    branches:
+      - 'feat/android-11'
+    tags:
+      - 'android11-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android11-build-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-apk:
+    name: Build Android 11 (API 30) Peanuts APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version, tag, and options
+        id: meta
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ] && [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            case "${GITHUB_REF_NAME}" in
+              android11-v*) VER="${GITHUB_REF_NAME#android11-v}" ;;
+              android11-*) VER="${GITHUB_REF_NAME#android11-}" ;;
+            esac
+          fi
+          if [ -z "$VER" ]; then
+            VER="$(tr -d '[:space:]' < VERSION)-a11"
+          fi
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+              TAG="${GITHUB_REF_NAME}"
+            else
+              TAG="android11-v${VER}-${{ github.run_number }}"
+            fi
+          fi
+          ENGINE="${{ github.event.inputs.pack_engine }}"
+          [ -n "$ENGINE" ] || ENGINE="native"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "pack_engine=$ENGINE" >> "$GITHUB_OUTPUT"
+          echo "games=${{ github.event.inputs.games }}" >> "$GITHUB_OUTPUT"
+          echo "Building Peanuts Android 11 v${VER} (tag: ${TAG}, pack_engine: ${ENGINE})"
+
+      - name: Install system build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake curl perl zip unzip zsh
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up .NET 10 SDK (for native on-device packer stage)
+        if: steps.meta.outputs.pack_engine == 'native'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore cached Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: a11-gradle-v1-${{ hashFiles('app/**/*.gradle*', 'app/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            a11-gradle-v1-
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: .github/requirements/lint.txt
+
+      - name: Install Python dependencies, fontTools, and Rust Android target
+        run: |
+          python -m pip install -r .github/requirements/lint.txt fonttools
+          rustup target add aarch64-linux-android
+          if [ -f scripts/tables.py ]; then python scripts/tables.py get; fi
+
+      - name: Install Android SDK components and NDK 28.2.13676358
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "cmake;3.22.1" \
+            "ndk;28.2.13676358"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          printf 'sdk.dir=%s\n' "$SDK" > app/local.properties
+
+      - name: Restore cached Android 11 packer stage
+        if: steps.meta.outputs.pack_engine == 'native'
+        id: stage-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/pn-stage/stage
+          key: a11-stage-v1-${{ hashFiles('packer/android/build.sh', 'packer/dmsh_xlate_android/**', 'packer/dmsh_xlate/**', 'packer/vk_android_spv_native/spvn.c', 'packer/rwspin_native/rwspin.c', 'packer/cra_unscramble.c', 'third_party/ooz/**', 'third_party/zstd-zbic/**', 'engine/peanuts/pack_worker/**') }}
+
+      - name: Build Android 11 (API 30) on-device packer stage
+        if: steps.meta.outputs.pack_engine == 'native' && steps.stage-cache.outputs.cache-hit != 'true'
+        run: |
+          zsh scripts/ondevice-stage.sh /tmp/pn-stage all
+
+      - name: Run Readiness and API-30 tests (including lintDebug and stage symbol check)
+        env:
+          PN_STAGE: ${{ steps.meta.outputs.pack_engine == 'native' && '/tmp/pn-stage/stage' || '' }}
+        run: |
+          python3 packer/tests/test_android_readiness.py
+          python3 packer/tests/test_android_api31.py
+
+      - name: Build Peanuts Android 11 APK
+        working-directory: app
+        env:
+          NX_PACK_STAGE: ${{ steps.meta.outputs.pack_engine == 'native' && '/tmp/pn-stage/stage' || '' }}
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          EXTRA_ARGS=()
+          if [ -n "${{ steps.meta.outputs.games }}" ]; then
+            EXTRA_ARGS+=("-PnxGames=${{ steps.meta.outputs.games }}")
+          fi
+          ./gradlew apk \
+            -PnxApp=peanuts \
+            -PnxRelease=false \
+            -PnxAppId=peanuts11 \
+            -PnxLabel="Peanuts A11" \
+            -PnxMinSdk=30 \
+            -PnxGenericHost=true \
+            -PnxVersion="${{ steps.meta.outputs.version }}" \
+            -PnxPackEngine="${{ steps.meta.outputs.pack_engine }}" \
+            "${EXTRA_ARGS[@]}" \
+            --no-daemon 2>&1 | tee /tmp/gradle.log
+
+      - name: Check APK bytecode and native ELF symbols against Android 11 (API 30)
+        run: |
+          APK="$(ls app/out/*.apk | head -n 1)"
+          echo "=== check-min-api.py (informational: guarded API 31+ calls are proven guarded by lintDebug 0 NewApi above) ==="
+          python3 scripts/check-min-api.py "$APK" 30 || true
+          echo "=== Checking all APK .so files against NDK API 30 sysroot ==="
+          python3 - "$APK" "$ANDROID_NDK_HOME" <<'PY'
+          import glob, os, subprocess, sys, tempfile, zipfile
+          apk, ndk = sys.argv[1], sys.argv[2]
+          bindir = sorted(glob.glob(os.path.join(ndk, 'toolchains/llvm/prebuilt/*/bin')))[-1]
+          nm = os.path.join(bindir, 'llvm-nm')
+          readelf = os.path.join(bindir, 'llvm-readelf')
+          sysroot = os.path.join(bindir, '../sysroot/usr/lib/aarch64-linux-android/30')
+          def syms(path, defined):
+              out = subprocess.run([nm, '-D', '--defined-only' if defined else '--undefined-only', path], capture_output=True, text=True).stdout
+              s = set()
+              for line in out.splitlines():
+                  p = line.split()
+                  if not p or (not defined and p[0] == 'w'): continue
+                  s.add(p[-1].split('@')[0])
+              return s
+          with tempfile.TemporaryDirectory() as td:
+              files = []
+              with zipfile.ZipFile(apk) as z:
+                  for n in z.namelist():
+                      if n.startswith('lib/arm64-v8a/') and n.endswith('.so'):
+                          files.append(z.extract(n, td))
+              have = set()
+              for so in glob.glob(sysroot + '/*.so') + files:
+                  have |= syms(so, True)
+              bad = []
+              for f in sorted(files):
+                  left = sorted(syms(f, False) - have)
+                  if left: bad.append((os.path.basename(f), left[:15]))
+              if bad:
+                  for name, syms_miss in bad: print(f"[RED] {name} imports symbols missing from API 30: {syms_miss}")
+                  sys.exit(1)
+              print(f"OK: all {len(files)} arm64-v8a .so libraries match NDK API 30")
+          PY
+
+      - name: Publish failure log on error
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -s /tmp/gradle.log ] || echo "no gradle.log" > /tmp/gradle.log
+          grep -v $'^\tat ' /tmp/gradle.log | tail -n 120 > /tmp/gradle-tail.txt
+          if gh release view android11-ci-log >/dev/null 2>&1; then
+            gh release upload android11-ci-log /tmp/gradle-tail.txt --clobber
+          else
+            gh release create android11-ci-log /tmp/gradle-tail.txt --title "android11 CI failure log" --notes "Latest Gradle failure tail" --prerelease
+          fi
+
+      - name: Sign APK and compute SHA-256
+        env:
+          STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+        run: |
+          mkdir -p out-apk
+          SRC="$(ls app/out/*.apk | head -n 1)"
+          DST="out-apk/peanuts-a11-${{ steps.meta.outputs.version }}.apk"
+          if [ -n "$STORE_B64" ] && [ -n "$NX_SIGN_ALIAS" ] && [ -n "$NX_SIGN_PASS" ]; then
+            printf '%s' "$STORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            chmod 600 "$RUNNER_TEMP/release.jks"
+            "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -P 16 4 "$SRC" /tmp/aligned.apk
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+              --ks "$RUNNER_TEMP/release.jks" \
+              --ks-key-alias "$NX_SIGN_ALIAS" \
+              --ks-pass "pass:$NX_SIGN_PASS" \
+              --out "$DST" /tmp/aligned.apk
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$DST"
+            rm -f "$RUNNER_TEMP/release.jks"
+          else
+            cp "$SRC" "$DST"
+          fi
+          (cd out-apk && sha256sum "$(basename "$DST")" > "$(basename "$DST").sha256")
+          ls -lh out-apk/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: peanuts-a11-${{ steps.meta.outputs.version }}
+          path: out-apk/
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          APK="out-apk/peanuts-a11-${VER}.apk"
+          SHA="out-apk/peanuts-a11-${VER}.apk.sha256"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$SHA" --clobber
+          else
+            gh release create "$TAG" "$APK" "$SHA" \
+              --target "$GITHUB_SHA" \
+              --title "Peanuts A11 ${VER} (${TAG})" \
+              --notes "Android 11 (minSdk 30) + Vulkan 1.1 loader / Turnip 1.3+ driver build." \
+              --prerelease
+          fi

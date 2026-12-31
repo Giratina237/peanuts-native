@@ -31,6 +31,12 @@ BAD = [
     (re.compile(r'POST_NOTIFICATIONS'), 'a guard: the permission exists from API 33'),
     (re.compile(r'PackageInfoFlags|ResolveInfoFlags|ApplicationInfoFlags'), 'the int-flag overload below API 33'),
     (re.compile(r'getOnBackInvokedDispatcher|OnBackInvokedCallback'), 'a guard: API 33'),
+    (re.compile(r'\bVibratorManager\b|VIBRATOR_MANAGER_SERVICE|getVibratorManager'), 'a guard: API 31 (fall back to Vibrator below 31)'),
+    (re.compile(r'\bRenderEffect\b|setRenderEffect|setBackgroundBlurRadius|isCrossWindowBlurEnabled|setBlurBehindRadius'), 'a guard: API 31'),
+    (re.compile(r'FLAG_MUTABLE|setRequireUserAction|FOREGROUND_SERVICE_IMMEDIATE|PRIMITIVE_LOW_TICK'), 'a guard: API 31'),
+    (re.compile(r'canScheduleExactAlarms|ACTION_REQUEST_SCHEDULE_EXACT_ALARM'), 'a guard: API 31'),
+    (re.compile(r'getRoundedCorner|getDeviceProductInfo|getBatteryState|getSensorManager|addOnModeChangedListener|removeOnModeChangedListener'), 'a guard: API 31'),
+    (re.compile(r'SOC_MANUFACTURER|SOC_MODEL'), 'a guard: API 31'),
 ]
 
 
@@ -54,16 +60,19 @@ class Api31(unittest.TestCase):
             lines = f.read_text(encoding='utf-8').splitlines()
             for n, line in enumerate(lines, 1):
                 code = line.split('//')[0]
-                if code.lstrip().startswith(('*', '/*', 'import ')) or any('SDK_INT' in l for l in lines[max(0, n - 4):n]):
-                    continue   # a comment, an import, or a version check on this line or the three before
+                if code.lstrip().startswith(('*', '/*', 'import ')):
+                    continue
+                ctx = lines[max(0, n - 25):n]
+                if any('SDK_INT' in l or '@android.annotation.TargetApi' in l or '@TargetApi' in l or 'if (!supported()' in l for l in ctx):
+                    continue   # a version check or @TargetApi guard in the enclosing method/block
                 for rx, use in BAD:
                     if rx.search(code):
                         bad.append(f'{f.relative_to(SRC)}:{n}: use {use}')
         self.assertEqual(bad, [], '\n'.join(bad))
 
-    def test_min_sdk_31_target_unchanged(self):
+    def test_min_sdk_30_target_unchanged(self):
         s = (APP / 'build.gradle').read_text(encoding='utf-8')
-        self.assertIn("providers.gradleProperty('nxMinSdk').getOrElse('31')", s)
+        self.assertIn("providers.gradleProperty('nxMinSdk').getOrElse('30')", s)
         self.assertIn('minSdk nxMinSdk', s)
         self.assertIn('targetSdk 35', s)
 
@@ -174,11 +183,11 @@ public final class StreamsApi31JvmTest {
         self.assertEqual(found, [], '\n'.join(found))
 
     @unittest.skipUnless(os.environ.get('PN_STAGE') and ndk_bin(), 'PN_STAGE (the on-device packer stage) or the NDK not set')
-    def test_stage_libs_api31(self):
-        """The prebuilt stage's shared libraries (packer/android/build.sh, built for android33) import nothing the API 31 libraries lack"""
+    def test_stage_libs_api30(self):
+        """The prebuilt stage's shared libraries import nothing the API 30 libraries lack"""
         bindir = ndk_bin()
         nm = os.path.join(bindir, 'llvm-nm')
-        sysroot = glob.glob(os.path.join(bindir, '../sysroot/usr/lib/aarch64-linux-android/31'))[0]
+        sysroot = glob.glob(os.path.join(bindir, '../sysroot/usr/lib/aarch64-linux-android/30'))[0]
 
         def syms(path, defined):
             out = subprocess.run([nm, '-D', '--defined-only' if defined else '--undefined-only', path], capture_output=True, text=True).stdout

@@ -518,7 +518,8 @@ final class Updater {
                 s.fsync(out);
             }
             Intent i = new Intent(app.getPackageName() + ACTION).setPackage(app.getPackageName());
-            PendingIntent sender = PendingIntent.getBroadcast(app, id, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);   // mutable: the installer adds its status
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);   // mutable: the installer adds its status
+            PendingIntent sender = PendingIntent.getBroadcast(app, id, i, flags);
             s.commit(sender.getIntentSender());
         } catch (IOException | RuntimeException e) { pi.abandonSession(id); throw e; }
         apk.delete();   // the session holds its own copy

@@ -50,8 +50,12 @@ final class Haptics {
         light = strained(c);
         if (vibrator == null) {
             try {
-                VibratorManager m = (VibratorManager) c.getApplicationContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-                vibrator = m == null ? null : m.getDefaultVibrator();
+                if (Build.VERSION.SDK_INT >= 31) {
+                    VibratorManager m = (VibratorManager) c.getApplicationContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                    vibrator = m == null ? null : m.getDefaultVibrator();
+                } else {
+                    vibrator = (Vibrator) c.getApplicationContext().getSystemService(Context.VIBRATOR_SERVICE);
+                }
             } catch (RuntimeException e) { vibrator = null; }
         }
         Sounds.refresh(c);   // the words' sounds: their setting, Android's Touch sounds, the ringer
@@ -117,12 +121,13 @@ final class Haptics {
         Vibrator vib = vibrator;
         if (vib == null || !vib.hasVibrator()) return;
         try {
+            int edgePrim = Build.VERSION.SDK_INT >= 31 ? VibrationEffect.Composition.PRIMITIVE_LOW_TICK : VibrationEffect.Composition.PRIMITIVE_TICK;
             if (primitives == null) primitives = vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK, VibrationEffect.Composition.PRIMITIVE_CLICK,
-                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK, VibrationEffect.Composition.PRIMITIVE_QUICK_RISE);
+                    edgePrim, VibrationEffect.Composition.PRIMITIVE_QUICK_RISE);
             VibrationEffect e;
             if (primitives && w == Word.TICK) e = VibrationEffect.startComposition().addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.4f).compose();
             else if (primitives && w == Word.CLICK) e = VibrationEffect.startComposition().addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.7f).compose();
-            else if (primitives && w == Word.EDGE) e = VibrationEffect.startComposition().addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.5f).compose();
+            else if (primitives && w == Word.EDGE) e = VibrationEffect.startComposition().addPrimitive(edgePrim, 0.5f).compose();
             else if (primitives && w == Word.DONE) e = VibrationEffect.startComposition().addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.5f)
                     .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.8f, 40).compose();
             else e = VibrationEffect.createPredefined(w == Word.HEAVY ? VibrationEffect.EFFECT_HEAVY_CLICK : w == Word.REJECT ? VibrationEffect.EFFECT_DOUBLE_CLICK

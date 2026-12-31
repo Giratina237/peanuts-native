@@ -88,13 +88,16 @@ public final class ReadinessJvmTest {
 
         // No Vulkan facts (no answer, or a host that cannot report): one warning, nothing called missing; the launcher's own facts still checked
         l = Readiness.evaluate(Readiness.merge(null, 15, 32), game);
-        check(Readiness.of(l, Readiness.Status.FAIL).size() == 1 && find(l, "Android 13 or newer").status == Readiness.Status.FAIL && find(l, "GPU features").status == Readiness.Status.WARNING, "no facts: " + l);
+        check(!Readiness.any(l, Readiness.Status.FAIL) && find(l, "Android 13 or newer").status == Readiness.Status.WARNING && find(l, "GPU features").status == Readiness.Status.WARNING, "no facts: " + l);
+        // Android 11 (SDK 30) with a 1.1 loader and a Vulkan 1.3 driver passes (warning only on android.sdk)
+        l = Readiness.evaluate(Readiness.merge(all.replace("vk.instance=1.4.0", "vk.instance=1.1.0"), 14.66, 30), rows);
+        check(!Readiness.any(l, Readiness.Status.FAIL) && find(l, "Android 13 or newer").status == Readiness.Status.WARNING && find(l, "Vulkan 1.1 loader").status == Readiness.Status.PASS, "android 11 with 1.3 driver: " + l);
         l = Readiness.evaluate(Readiness.merge("unchecked=the GPU check did not answer in 8 s\n", 15, 36), game);
         check(!Readiness.any(l, Readiness.Status.FAIL) && find(l, "GPU features").message.contains("did not answer"), "a timeout is no failure: " + l);
         // The driver answered and failed: one failure
         l = Readiness.evaluate(Readiness.merge("error=vkCreateInstance returned -9\nvk.instance=1.3.0\n", 15, 36), game);
         check(find(l, "GPU features").status == Readiness.Status.FAIL && find(l, "GPU features").message.contains("vkCreateInstance returned -9")
-                && find(l, "Vulkan 1.3 loader").status == Readiness.Status.PASS && Readiness.of(l, Readiness.Status.FAIL).size() == 1, "an error line: " + l);
+                && find(l, "Vulkan 1.1 loader").status == Readiness.Status.PASS && Readiness.of(l, Readiness.Status.FAIL).size() == 1, "an error line: " + l);
 
         // Status and the driver's environment
         check(Readiness.status("playable") == null && Readiness.status("") == null && Readiness.status("bring-up").status == Readiness.Status.WARNING, "status");

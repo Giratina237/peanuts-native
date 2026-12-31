@@ -173,7 +173,12 @@ static int init_once(void) {
     VKA_GLOBAL_FNS(G)
 #undef G
     uint32_t api = VK_API_VERSION_1_0; if (vk.vkEnumerateInstanceVersion) vk.vkEnumerateInstanceVersion(&api);
-    if (api < VK_API_VERSION_1_3) { VRED("Vulkan instance %u.%u: the replay needs 1.3", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api)); return 0; }
+    // Android 11 and 12: the system Vulkan loader (also the one adrenotools wraps around a custom driver) reports instance 1.1 even when the driver under it is 1.3 / 1.4.
+    // Since Vulkan 1.1 a loader passes a higher VkApplicationInfo.apiVersion through to the driver; the device's own version is checked below, and where a 1.1 loader or driver
+    // leaves core 1.2 / 1.3 device commands unresolved, their KHR / EXT names are loaded instead (loader11 below).
+    int loader11 = api < VK_API_VERSION_1_3;
+    if (api < VK_API_VERSION_1_1) { VRED("Vulkan instance %u.%u: the replay needs a 1.1 loader and a 1.3 device", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api)); return 0; }
+    if (loader11) VLOG("Vulkan loader %u.%u: the instance asks for 1.3, the device's own version decides", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api));
     uint32_t ne = 0; vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, NULL);
     VkExtensionProperties *ie = calloc(ne ? ne : 1, sizeof *ie); vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, ie);
     const char *iext[4]; uint32_t niext = 0;
@@ -218,7 +223,7 @@ static int init_once(void) {
 
     uint32_t nde = 0; vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, NULL);
     VkExtensionProperties *de = calloc(nde ? nde : 1, sizeof *de); vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, de);
-    const char *dext[28]; uint32_t ndext = 0;   // 28 (the AHardwareBuffer import below)
+    const char *dext[40]; uint32_t ndext = 0;   // 40: room for the optional extensions plus the promoted 1.2 / 1.3 extensions under a 1.1 loader
     { char q[700]; size_t qn = 0; q[0] = 0;   // the vendor's own extensions (tile properties, render pass transforms ...): what a tiler-specific path could use
       for (uint32_t i = 0; i < nde && qn < sizeof q; i++) if (strstr(de[i].extensionName, "_QCOM_")) qn += (size_t)snprintf(q + qn, sizeof q - qn, " %s", de[i].extensionName + 3);
       if (qn) VLOG("device extensions of the vendor:%s", q); }
@@ -289,6 +294,20 @@ static int init_once(void) {
     // default the device is made as before and conditions are decided at record time
     int x_cr = VKA_ENV("DM_VK_RC_GPU", 0) == 1 && has_ext(de, nde, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
     if (x_cr) dext[ndext++] = VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME;
+    if (loader11) {
+        static const char *const l11[] = {
+            VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME,
+            VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
+            VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+        };
+        char got[320]; size_t gn = 0; got[0] = 0;
+        for (size_t i = 0; i < sizeof l11 / sizeof *l11; i++)
+            if (has_ext(de, nde, l11[i]) && ndext < sizeof dext / sizeof *dext - 4) {
+                dext[ndext++] = l11[i];
+                gn += (size_t)snprintf(got + gn, gn < sizeof got ? sizeof got - gn : 0, " %s", l11[i] + 3);
+            }
+        VLOG("Vulkan 1.1 loader: enabled promoted extensions:%s", gn ? got : " none");
+    }
     V.mem_budget = has_ext(de, nde, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);   // the image heap's budget, for the texture cache's limit (vka_tex.c img_limit_update)
     if (V.mem_budget) dext[ndext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
     free(de);
@@ -352,6 +371,23 @@ static int init_once(void) {
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
+    if (loader11) {
+        int fixed = 0, still = 0; char miss[512]; size_t mn = 0; miss[0] = 0;
+#define A(f, alt) if (!vk.f) { vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f alt); if (vk.f) fixed++; else { still++; mn += (size_t)snprintf(miss + mn, mn < sizeof miss ? sizeof miss - mn : 0, " %s", #f); } }
+        A(vkCmdBeginRendering, "KHR") A(vkCmdEndRendering, "KHR")
+        A(vkCmdBindVertexBuffers2, "EXT") A(vkCmdSetCullMode, "EXT") A(vkCmdSetFrontFace, "EXT") A(vkCmdSetPrimitiveTopology, "EXT")
+        A(vkCmdSetDepthTestEnable, "EXT") A(vkCmdSetDepthWriteEnable, "EXT") A(vkCmdSetDepthCompareOp, "EXT") A(vkCmdSetDepthBoundsTestEnable, "EXT")
+        A(vkCmdSetStencilTestEnable, "EXT") A(vkCmdSetStencilOp, "EXT") A(vkCmdSetDepthBiasEnable, "EXT")
+        A(vkCmdSetRasterizerDiscardEnable, "EXT") A(vkCmdSetPrimitiveRestartEnable, "EXT")
+        A(vkCmdDrawIndirectCount, "KHR") A(vkCmdDrawIndexedIndirectCount, "KHR") A(vkGetBufferDeviceAddress, "KHR")
+        A(vkGetSemaphoreCounterValue, "KHR") A(vkWaitSemaphores, "KHR") A(vkSignalSemaphore, "KHR")
+#undef A
+        if (still) VRED("Vulkan 1.1 loader: %d commands resolved by extension name, still missing:%s", fixed, miss);
+        else VLOG("Vulkan 1.1 loader: all 1.2 / 1.3 commands found (%d by extension name)", fixed);
+        if (!vk.vkCmdBeginRendering || !vk.vkCmdEndRendering || !vk.vkWaitSemaphores || !vk.vkGetSemaphoreCounterValue) {
+            VRED("Vulkan 1.1 loader: missing dynamic rendering or timeline semaphore commands"); return 0;
+        }
+    }
     if (!fm5.maintenance5) vk.vkCmdBindIndexBuffer2KHR = NULL;   // bounded draw ranges
     else if (core_m5) vk.vkCmdBindIndexBuffer2KHR = (PFN_vkCmdBindIndexBuffer2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkCmdBindIndexBuffer2");
     VLOG("bounded index buffer bindings: %s", vk.vkCmdBindIndexBuffer2KHR ? (core_m5 ? "core 1.4" : "KHR_maintenance5") : "unavailable");

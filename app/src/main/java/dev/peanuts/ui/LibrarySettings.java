@@ -502,6 +502,7 @@ public final class LibrarySettings {
                 .setMessage("Overnight sets an alarm for " + dev.peanuts.build.BuildQueue.NIGHT_FROM + ":00 so the builds start on time. Allow Alarms & reminders for the app. "
                         + "Without it the app waits in the background, and Android may stop that wait before the night.")
                 .setPositiveButton("Open settings", (d, w) -> {
+                    if (android.os.Build.VERSION.SDK_INT < 31) return;
                     try { a.startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + a.getPackageName()))); }
                     catch (RuntimeException e) { Toasts.makeText(a, "Android has no Alarms & reminders page here", Toast.LENGTH_LONG).show(); }
                 }).setNegativeButton("Later", null).show();

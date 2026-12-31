@@ -139,7 +139,7 @@ public final class Screens {
         if (d.getDisplayId() == Display.DEFAULT_DISPLAY) return ScreenRole.DEVICE;
         int type = type(d);
         if (copyOfDefault(c, d, type)) return ScreenRole.NONE;
-        return ScreenRole.of(type, (d.getFlags() & Display.FLAG_PRIVATE) != 0, productInfo(d) != null, inches(d),
+        return ScreenRole.of(type, (d.getFlags() & Display.FLAG_PRIVATE) != 0, hasProductInfo(d), inches(d),
                 PeanutsPrefs.swapScreens(c), type == ScreenRole.VIRTUAL || type == ScreenRole.UNKNOWN ? emulatorScreen(d) : false);
     }
 
@@ -164,8 +164,17 @@ public final class Screens {
         return ScreenRole.UNKNOWN;
     }
 
-    private static DeviceProductInfo productInfo(Display d) {
-        try { return d.getDeviceProductInfo(); } catch (RuntimeException e) { return null; }
+    private static boolean hasProductInfo(Display d) {
+        if (Build.VERSION.SDK_INT < 31) return false;
+        try { return d.getDeviceProductInfo() != null; } catch (RuntimeException e) { return false; }
+    }
+
+    private static String productInfoText(Display d) {
+        if (Build.VERSION.SDK_INT < 31) return ", no maker";
+        try {
+            DeviceProductInfo p = d.getDeviceProductInfo();
+            return p != null ? ", maker " + p.getManufacturerPnpId() + " \"" + p.getName() + "\"" : ", no maker";
+        } catch (RuntimeException e) { return ", no maker"; }
     }
 
     @SuppressWarnings("deprecation")
@@ -199,11 +208,10 @@ public final class Screens {
         if (d == null) return "none";
         DisplayMetrics m = new DisplayMetrics();
         d.getRealMetrics(m);
-        DeviceProductInfo p = productInfo(d);
         Display.Mode mode = d.getMode();
         return "display " + d.getDisplayId() + " \"" + d.getName() + "\" " + ScreenRole.typeName(type(d)) + ", " + m.widthPixels + "x" + m.heightPixels
                 + " at " + Math.round(mode.getRefreshRate()) + " Hz, " + String.format(java.util.Locale.ROOT, "%.1f in", inches(d))
-                + (p != null ? ", maker " + p.getManufacturerPnpId() + " \"" + p.getName() + "\"" : ", no maker")
+                + productInfoText(d)
                 + ((d.getFlags() & Display.FLAG_PRESENTATION) != 0 ? ", presentation" : "") + ((d.getFlags() & Display.FLAG_PRIVATE) != 0 ? ", private" : "")
                 + ": " + ScreenRole.name(role(c, d));
     }

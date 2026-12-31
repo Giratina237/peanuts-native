@@ -55,6 +55,11 @@ final class PadMotion {
         if (pads.containsKey(deviceId)) return;
         InputDevice d = InputDevice.getDevice(deviceId);
         if (d == null) return;
+        if (android.os.Build.VERSION.SDK_INT < 31) {
+            Native.note("padmotion: " + d.getName() + " controller sensors need Android 12 or newer");
+            pads.put(deviceId, null);
+            return;
+        }
         SensorManager sm = d.getSensorManager();
         Sensor acc = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), gyro = sm == null ? null : sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         if (acc == null || gyro == null) {

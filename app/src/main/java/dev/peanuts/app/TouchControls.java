@@ -981,7 +981,7 @@ final class TouchControls extends View {
         android.view.Window w = sheet.getWindow();
         if (w != null) {   // the game and the control stay clear while the slider moves: no blur or dim behind, the sheet at the edge away from the control
             android.view.WindowManager.LayoutParams lp = w.getAttributes();
-            lp.setBlurBehindRadius(0);
+            if (android.os.Build.VERSION.SDK_INT >= 31) lp.setBlurBehindRadius(0);
             lp.flags &= ~android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND;
             lp.gravity = (c.y > 0.5f ? android.view.Gravity.TOP : android.view.Gravity.BOTTOM) | android.view.Gravity.CENTER_HORIZONTAL;
             w.setAttributes(lp);

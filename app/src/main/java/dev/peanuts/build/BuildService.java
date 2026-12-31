@@ -410,7 +410,7 @@ public final class BuildService extends Service {
         long at = System.currentTimeMillis() + BuildQueue.untilNight(java.util.Calendar.getInstance());
         try {
             if (!on) am.cancel(pi);
-            else if (am.canScheduleExactAlarms()) { am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi); return true; }
+            else if (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) { am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi); return true; }
             else am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pi);
         } catch (RuntimeException e) { Log.w(TAG, "queue: the night's alarm: " + e); }
         return false;

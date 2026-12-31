@@ -107,7 +107,7 @@ final class Install {
         sp.setAppPackageName(app.getPackageName());
         sp.setSize(apk.length());
         sp.setInstallReason(PackageManager.INSTALL_REASON_USER);
-        sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);   // never without the player's yes, whatever installed the app before
+        if (Build.VERSION.SDK_INT >= 31) sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);   // never without the player's yes, whatever installed the app before
         int id = 0;
         try {
             id = pi.createSession(sp);
@@ -122,7 +122,8 @@ final class Install {
                 if (!got.equals(sha256)) throw new Problem(Problem.Why.MISMATCH, "the file changed after its check (" + got + ")");
                 session = id;
                 Intent i = new Intent(app.getPackageName() + ACTION).setPackage(app.getPackageName());
-                s.commit(PendingIntent.getBroadcast(app, id, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE).getIntentSender());   // mutable: the installer adds its status
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);   // mutable: the installer adds its status
+                s.commit(PendingIntent.getBroadcast(app, id, i, flags).getIntentSender());
             }
         } catch (IOException | RuntimeException e) {
             if (id != 0) try { pi.abandonSession(id); } catch (RuntimeException x) { Log.w(TAG, "install session " + id + ": " + x); }

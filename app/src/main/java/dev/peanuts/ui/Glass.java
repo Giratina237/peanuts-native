@@ -400,8 +400,9 @@ public final class Glass {
             }
         }
 
-        /** The background's piece under b, bent (or blurred), clipped to the shape. False when the window has no background to read */
+        /** The background's piece under b, bent (or blurred), clipped to the shape. False when the window has no background to read (or below API 31, where RenderEffect does not exist) */
         private boolean through(Canvas c, View host, Rect b) {
+            if (Build.VERSION.SDK_INT < 31) return false;
             double[] f = Backdrop.field(host);
             if (f == null) return false;
             watch(host);
@@ -429,6 +430,7 @@ public final class Glass {
             }
         }
 
+        @android.annotation.TargetApi(31)
         private RenderEffect effect(int w, int h) {
             if (Build.VERSION.SDK_INT >= 33 && !benderFailed) {
                 try {

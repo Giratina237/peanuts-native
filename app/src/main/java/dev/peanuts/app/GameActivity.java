@@ -88,7 +88,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private AudioFocusRequest focus;
     private final AudioFocus focusState = new AudioFocus();
     private boolean requestFocus() { boolean g = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED; focusState.requested(g); return g; }
-    private AudioManager.OnModeChangedListener audioMode;   // Play with other apps' sound: no focus, a phone call interrupts the sound through the audio mode (AudioFocus.interrupts)
+    private Object audioMode;   // AudioManager.OnModeChangedListener (API 31+): Play with other apps' sound: no focus, a phone call interrupts the sound through the audio mode (AudioFocus.interrupts)
     private volatile AudioDeviceCallback route;
     private boolean routeReady;
 
@@ -253,16 +253,22 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      * (OverlayInset). The views get it as margins, the blocks the host draws as transparent margin in their bitmaps (Overlay.Block.inset)
      */
     private void insetOverlay(android.view.WindowInsets in) {
-        android.view.RoundedCorner tl = in.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT), tr = in.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT),
-                bl = in.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT);
+        int rTL = 0, rTR = 0, rBL = 0;
+        if (Build.VERSION.SDK_INT >= 31) {
+            android.view.RoundedCorner tl = in.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT), tr = in.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT),
+                    bl = in.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT);
+            rTL = tl == null ? 0 : tl.getRadius();
+            rTR = tr == null ? 0 : tr.getRadius();
+            rBL = bl == null ? 0 : bl.getRadius();
+        }
         android.view.DisplayCutout cut = in.getDisplayCutout();
         int cl = cut == null ? 0 : cut.getSafeInsetLeft(), ct = cut == null ? 0 : cut.getSafeInsetTop(), cr = cut == null ? 0 : cut.getSafeInsetRight();
-        int[] a = OverlayInset.topLeft(tl == null ? 0 : tl.getRadius(), cl, ct), b = OverlayInset.topRight(tr == null ? 0 : tr.getRadius(), cr, ct);
+        int[] a = OverlayInset.topLeft(rTL, cl, ct), b = OverlayInset.topRight(rTR, cr, ct);
         tagBlock.inset(a[0], a[1], 0);
         fpsBlock.inset(0, b[1], b[0]);
         margins(tag, a[0], a[1], 0);
         margins(fps, 0, b[1], b[0]);
-        int[] c = OverlayInset.topLeft(bl == null ? 0 : bl.getRadius(), cl, 0);   // the log block, bottom left: sideways by the corner, up by the same as a top one down
+        int[] c = OverlayInset.topLeft(rBL, cl, 0);   // the log block, bottom left: sideways by the corner, up by the same as a top one down
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
         if (lp.leftMargin != c[0] || lp.bottomMargin != c[1]) { lp.leftMargin = c[0]; lp.bottomMargin = c[1]; overlay.requestLayout(); }
     }
@@ -908,9 +914,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (Readiness.Check c : fails) placed |= "ext.VK_KHR_map_memory2".equals(c.fact) || "ext.VK_EXT_map_memory_placed".equals(c.fact) || "feature.memoryMapPlaced".equals(c.fact);
             GpuDriver.Info drv = GpuDriver.selected(this, id);
             boolean custom = Readiness.customDriversFit(f);   // the custom drivers are Adreno drivers: no help on another GPU (its reported vendor ID)
-            // Android 12 (API 31/32): the app runs there, games need Android 13 (Readiness's android.sdk row fails only below 33): said plainly, in place of the rest
-            boolean android12 = Build.VERSION.SDK_INT < 33 && Readiness.failed(fails, "android.sdk");
-            if (android12) m.append(android12Note(custom));
+            // Android 11 / 12 (API 30-32): the android.sdk row is a warning so a Vulkan 1.3 custom driver can play; when vk.api fails, explain how to pick one
+            boolean oldAndroid = Build.VERSION.SDK_INT < 33 && Readiness.failed(warns, "android.sdk") && Readiness.failed(fails, "vk.api");
+            if (oldAndroid) m.append(android12Note(custom));
             else if (placed && dev.peanuts.ui.MaliDriver.arm(f)) m.append(dev.peanuts.ui.MaliDriver.advice(drv == null ? null : drv.label(), f));   // on Mali a PanVK build with placed maps, never System (#262)
             else if (placed && drv == null && !custom) m.append(".\n\nThis GPU's own driver has no placed memory maps, so nothing is drawn: the screen stays black while the game runs. "
                     + "The custom drivers the app can install are for Adreno GPUs only, so this phone cannot draw the game yet.");
@@ -924,12 +930,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    // Android 12's start-up notice (readinessDecide), after the "Missing: ..." list
+    // Android 11 / 12's start-up notice (readinessDecide), after the "Missing: ..." list
     static String android12Note(boolean adreno) {
-        return "\n\nAndroid 12: games need Android 13 or newer"
+        String ver = Build.VERSION.SDK_INT == 30 ? "Android 11" : "Android 12";
+        return "\n\n" + ver + ": games need Android 13 or newer"
                 + (adreno ? ", or a Snapdragon GPU driver that provides Vulkan 1.3 (Settings › GPU driver). Without one the game may stop at start or draw nothing."
                           : ". The custom GPU drivers are for Snapdragon (Adreno) GPUs only, so they cannot help on this phone.")
-                + "\n\nThe rest of the app works on Android 12: library, settings, imports and saves.";
+                + "\n\nThe rest of the app works on " + ver + ": library, settings, imports and saves.";
     }
 
 
@@ -1389,7 +1396,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (inputManager != null) inputManager.unregisterInputDeviceListener(this);
         if (audio != null) {
             if (focus != null) audio.abandonAudioFocusRequest(focus);
-            if (audioMode != null) { audio.removeOnModeChangedListener(audioMode); audioMode = null; }   // Play with other apps' sound
+            if (audioMode != null && Build.VERSION.SDK_INT >= 31) { audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) audioMode); audioMode = null; }   // Play with other apps' sound
             if (route != null) { audio.unregisterAudioDeviceCallback(route); route = null; }
         }
         if (activeInstance == this) activeInstance = null;
@@ -1671,8 +1678,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // beside a video in picture-in-picture or music, and only a phone call interrupts it, through the audio mode (AudioFocus.interrupts), which also ends an
         // interruption the screen that went saw once the call is over. Off: the focus request below, as before
         if (dev.peanuts.PeanutsPrefs.mixAudio(this)) {
-            audioMode = m -> Native.audioInterrupt(AudioFocus.interrupts(m));
-            audio.addOnModeChangedListener(getMainExecutor(), audioMode);
+            if (Build.VERSION.SDK_INT >= 31) {
+                AudioManager.OnModeChangedListener l = m -> Native.audioInterrupt(AudioFocus.interrupts(m));
+                audioMode = l;
+                audio.addOnModeChangedListener(getMainExecutor(), l);
+            }
             Native.audioInterrupt(AudioFocus.interrupts(audio.getMode()));
             Native.note("audio: playing with other apps' sound, no audio focus (Settings › App › Extras)");
         } else {

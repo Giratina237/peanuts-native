@@ -565,10 +565,14 @@ public final class ControllersActivity extends Activity implements InputManager.
                 int oldPct = c.batteryPct;
                 int newPct = oldPct;
                 try {
-                    BatteryState b = d.getBatteryState();
-                    if (b != null && b.isPresent() && !Float.isNaN(b.getCapacity())) {
-                        int pct = Math.round(b.getCapacity() * 100);
-                        newPct = pct >= 0 ? pct : -1;
+                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        BatteryState b = d.getBatteryState();
+                        if (b != null && b.isPresent() && !Float.isNaN(b.getCapacity())) {
+                            int pct = Math.round(b.getCapacity() * 100);
+                            newPct = pct >= 0 ? pct : -1;
+                        } else {
+                            newPct = -1;
+                        }
                     } else {
                         newPct = -1;
                     }
@@ -602,11 +606,16 @@ public final class ControllersActivity extends Activity implements InputManager.
                     Vibrator oldVib = c.vibrator;
                     Vibrator newVib = oldVib;
                     try {
-                        android.os.VibratorManager vm = d.getVibratorManager();
                         Vibrator found = null;
-                        if (vm != null) {
-                            int[] ids = vm.getVibratorIds();
-                            if (ids != null && ids.length > 0) found = vm.getDefaultVibrator();
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            android.os.VibratorManager vm = d.getVibratorManager();
+                            if (vm != null) {
+                                int[] ids = vm.getVibratorIds();
+                                if (ids != null && ids.length > 0) found = vm.getDefaultVibrator();
+                            }
+                        } else {
+                            @SuppressWarnings("deprecation") Vibrator dv = d.getVibrator();
+                            if (dv != null && dv.hasVibrator()) found = dv;
                         }
                         newVib = found;
                         c.vibrator = newVib;
@@ -627,8 +636,12 @@ public final class ControllersActivity extends Activity implements InputManager.
                     boolean oldGyro = c.gyro;
                     boolean newGyro = oldGyro;
                     try {
-                        android.hardware.SensorManager sm = d.getSensorManager();
-                        newGyro = sm != null && sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) != null;
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            android.hardware.SensorManager sm = d.getSensorManager();
+                            newGyro = sm != null && sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) != null;
+                        } else {
+                            newGyro = false;
+                        }
                         c.gyro = newGyro;
                     } catch (Throwable e) {
                         android.util.Log.w("ControllersActivity", "sensor", e);
@@ -722,12 +735,18 @@ public final class ControllersActivity extends Activity implements InputManager.
     // ---- Rumble, Find, Change ----
 
     /** The controller's vibrator; the handheld's own controls use the device's */
+    @SuppressWarnings("deprecation")   // VIBRATOR_SERVICE below API 31
     private Vibrator vibrator(InputDevice d) {
         DeviceCaps c = caps(d);
         if (c.vibrator != null) return c.vibrator;
         if (PadPrefs.kind(d) != PadKind.HANDHELD) return null;
-        android.os.VibratorManager sys = getSystemService(android.os.VibratorManager.class);
-        Vibrator v = sys == null ? null : sys.getDefaultVibrator();
+        Vibrator v;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            android.os.VibratorManager sys = getSystemService(android.os.VibratorManager.class);
+            v = sys == null ? null : sys.getDefaultVibrator();
+        } else {
+            v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        }
         return v != null && v.hasVibrator() ? v : null;
     }
 

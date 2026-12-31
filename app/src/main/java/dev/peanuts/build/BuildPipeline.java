@@ -371,7 +371,7 @@ public final class BuildPipeline {
     /** Whether Android lets the app set exact alarms (Alarms & reminders): Overnight's alarm then parks the queue until the night (BuildService.nightAlarm) */
     public static boolean exactAlarms(Context ctx) {
         android.app.AlarmManager am = ctx.getSystemService(android.app.AlarmManager.class);
-        return am != null && am.canScheduleExactAlarms();
+        return am != null && (android.os.Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms());
     }
 
     /** The game the queue waits to start, 0 when it does not wait */

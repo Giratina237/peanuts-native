@@ -294,7 +294,7 @@ public final class BuildLogShare {
 
         s.head("Phone");
         s.kv("model", Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.DEVICE + ")");
-        s.kv("chip", Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL);
+        s.kv("chip", Build.VERSION.SDK_INT >= 31 ? (Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL) : Build.HARDWARE);
         s.kv("android", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
         s.kv("memory", "total " + total + " MB, available " + avail + " MB, swap " + BuildMemory.meminfoMb(meminfo, "SwapFree") + " of " + BuildMemory.meminfoMb(meminfo, "SwapTotal") + " MB free");
         ActivityManager am = c.getSystemService(ActivityManager.class);
