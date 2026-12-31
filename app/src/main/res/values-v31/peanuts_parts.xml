@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 31+ window blur attributes for glass dialogs (Android 11 uses PeanutsParts.DialogBase without them). -->
+    <style name="PeanutsParts.Dialog" parent="PeanutsParts.DialogBase">
+        <item name="android:windowBackgroundBlurRadius">28dp</item>
+        <item name="android:windowBlurBehindEnabled">true</item>
+        <item name="android:windowBlurBehindRadius">10dp</item>
+    </style>
+</resources>

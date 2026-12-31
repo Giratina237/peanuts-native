@@ -24,6 +24,11 @@ on:
         options:
           - native
           - fake
+      skip_lint:
+        description: 'Skip lintDebug for faster iteration builds'
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - 'feat/android-11'
@@ -98,15 +103,16 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Restore cached Gradle dependencies
+      - name: Restore cached Gradle and Rust build artifacts
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: a11-gradle-v1-${{ hashFiles('app/**/*.gradle*', 'app/gradle/wrapper/gradle-wrapper.properties') }}
+            app/build/nxrust/target
+          key: a11-gradle-rust-v1-${{ hashFiles('app/**/*.gradle*', 'app/gradle/wrapper/gradle-wrapper.properties', 'crates/Cargo.lock', 'crates/Cargo.toml', 'crates/android-pack-jni/**') }}
           restore-keys: |
-            a11-gradle-v1-
+            a11-gradle-rust-v1-
 
       - name: Set up Python 3.14
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -158,6 +164,7 @@ jobs:
       - name: Run Readiness and API-30 tests (including lintDebug and stage symbol check)
         env:
           PN_STAGE: ${{ steps.meta.outputs.pack_engine == 'native' && '/tmp/pn-stage/stage' || '' }}
+          PN_SKIP_LINT: ${{ github.event.inputs.skip_lint == 'true' && '1' || '0' }}
         run: |
           set -o pipefail
           {
