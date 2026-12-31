@@ -83,7 +83,7 @@ public final class CompanionCrt {
 
     /** Sets the look (a DM_VK_CRT value; 0 or unsupported: none) on the page; called again when the look or the picture's place changes */
     static void apply(ImageView page, int mode) {
-        if (!supported() || failed) return;
+        if (Build.VERSION.SDK_INT < 33 || failed) return;
         if (mode <= 0 || mode >= LOOKS.length) { page.setRenderEffect(null); return; }
         RectF r = picture(page);
         if (r == null || r.width() < 3 || r.height() < 3) { page.setRenderEffect(null); return; }

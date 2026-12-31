@@ -138,7 +138,7 @@ jobs:
       - name: Restore cached Android 11 packer stage
         if: steps.meta.outputs.pack_engine == 'native'
         id: stage-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/pn-stage/stage
           key: a11-stage-v1-${{ hashFiles('packer/android/build.sh', 'packer/dmsh_xlate_android/**', 'packer/dmsh_xlate/**', 'packer/vk_android_spv_native/spvn.c', 'packer/rwspin_native/rwspin.c', 'packer/cra_unscramble.c', 'third_party/ooz/**', 'third_party/zstd-zbic/**', 'engine/peanuts/pack_worker/**') }}
@@ -148,12 +148,22 @@ jobs:
         run: |
           zsh scripts/ondevice-stage.sh /tmp/pn-stage all
 
+      - name: Save Android 11 packer stage cache
+        if: steps.meta.outputs.pack_engine == 'native' && steps.stage-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/pn-stage/stage
+          key: a11-stage-v1-${{ hashFiles('packer/android/build.sh', 'packer/dmsh_xlate_android/**', 'packer/dmsh_xlate/**', 'packer/vk_android_spv_native/spvn.c', 'packer/rwspin_native/rwspin.c', 'packer/cra_unscramble.c', 'third_party/ooz/**', 'third_party/zstd-zbic/**', 'engine/peanuts/pack_worker/**') }}
+
       - name: Run Readiness and API-30 tests (including lintDebug and stage symbol check)
         env:
           PN_STAGE: ${{ steps.meta.outputs.pack_engine == 'native' && '/tmp/pn-stage/stage' || '' }}
         run: |
-          python3 packer/tests/test_android_readiness.py
-          python3 packer/tests/test_android_api31.py
+          set -o pipefail
+          {
+            python3 packer/tests/test_android_readiness.py
+            python3 packer/tests/test_android_api31.py
+          } 2>&1 | tee /tmp/gradle.log
 
       - name: Build Peanuts Android 11 APK
         working-directory: app
@@ -224,7 +234,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [ -s /tmp/gradle.log ] || echo "no gradle.log" > /tmp/gradle.log
-          grep -v $'^\tat ' /tmp/gradle.log | tail -n 120 > /tmp/gradle-tail.txt
+          grep -v $'^\tat ' /tmp/gradle.log | tail -n 200 > /tmp/gradle-tail.txt
           if gh release view android11-ci-log >/dev/null 2>&1; then
             gh release upload android11-ci-log /tmp/gradle-tail.txt --clobber
           else
